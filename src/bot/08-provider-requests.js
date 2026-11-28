@@ -205,24 +205,32 @@
       throw new Error('Поисковый запрос должен содержать от 2 до 500 символов.');
     }
 
-    const apiKey = String(options.webSearchApiKey || process.env.TAVILY_API_KEY || '').trim();
+    const endpointValue = String(options.webSearchApiUrl || process.env.WEB_SEARCH_API_URL || '').trim();
+    let endpoint;
+    try {
+      endpoint = new URL(endpointValue);
+      const host = endpoint.hostname.toLowerCase();
+      const ipLiteral = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.startsWith('[');
+      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password ||
+          endpoint.search || endpoint.hash || host === 'localhost' ||
+          host.endsWith('.localhost') || host.endsWith('.local') || ipLiteral) {
+        throw new Error('Invalid search endpoint.');
+      }
+    } catch {
+      throw new Error('Поиск ещё не настроен на сервере. Администратору нужно указать WEB_SEARCH_API_URL.');
+    }
+
+    const apiKey = String(options.webSearchApiKey || process.env.WEB_SEARCH_API_KEY || '').trim();
     const headers = { 'content-type': 'application/json', accept: 'application/json' };
     if (apiKey) headers.authorization = 'Bearer ' + apiKey;
 
     let response;
     let payload;
     try {
-      response = await fetchImpl('https://api.tavily.com/search', {
+      response = await fetchImpl(endpoint.toString(), {
         method: 'POST',
         headers,
-        body: JSON.stringify({
-          query: normalized,
-          search_depth: 'basic',
-          topic: 'general',
-          max_results: 5,
-          include_answer: false,
-          include_raw_content: false
-        }),
+        body: JSON.stringify({ query: normalized, max_results: 5 }),
         signal: AbortSignal.timeout(20_000)
       });
       payload = await response.json().catch(() => ({}));
@@ -238,26 +246,27 @@
         throw new Error('Поисковый сервис временно ограничил запросы. Попробуйте позже.');
       }
       if (response.status === 401 || response.status === 403) {
-        throw new Error('Поисковый сервис не принял ключ. Проверьте TAVILY_API_KEY в Render.');
+        throw new Error('Поисковый сервис не принял ключ. Проверьте WEB_SEARCH_API_KEY в Render.');
       }
       throw new Error('Поисковый сервис вернул ошибку HTTP ' + response.status + '.');
     }
 
-    const results = (Array.isArray(payload && payload.results) ? payload.results : [])
-      .slice(0, 5)
+    const sourceResults = Array.isArray(payload && payload.results) ? payload.results
+      : (Array.isArray(payload && payload.data) ? payload.data : []);
+    const results = sourceResults.slice(0, 5)
       .map((item, index) => {
         if (!item || typeof item !== 'object') return '';
         let url = '';
         try {
-          const parsed = new URL(String(item.url || ''));
+          const parsed = new URL(String(item.url || item.link || ''));
           if (parsed.protocol !== 'https:') return '';
           url = parsed.toString();
         } catch {
           return '';
         }
-        const title = String(item.title || 'Источник').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 180);
-        const content = String(item.content || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 1_100);
-        const date = String(item.published_date || '').slice(0, 40);
+        const title = String(item.title || item.name || 'Источник').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 180);
+        const content = String(item.content || item.snippet || item.description || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 1_100);
+        const date = String(item.published_date || item.publishedAt || item.date || '').slice(0, 40);
         return (index + 1) + '. ' + title + '\nURL: ' + url +
           (date ? '\nДата: ' + date : '') + (content ? '\n' + content : '');
       })
