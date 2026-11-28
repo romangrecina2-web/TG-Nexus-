@@ -134,6 +134,80 @@ test('Anthropic profile builds native Messages API and normalizes its response',
   assert.equal(normalized.usage.completion_tokens, 3);
 });
 
+test('Anthropic supports local function tools and maps streamed tool_use blocks to OpenAI-style calls', async () => {
+  const profile = catalog.find((item) => item.id === 'anthropic');
+  const tool = {
+    type: 'function',
+    function: {
+      name: 'sandbox_run_javascript',
+      description: 'Run code in an isolated iframe.',
+      parameters: {
+        type: 'object',
+        properties: { code: { type: 'string' } },
+        required: ['code']
+      }
+    }
+  };
+  const request = adapters.buildModelRequest(profile, {
+    apiKey: 'anthropic-test-key',
+    model: 'claude-sonnet-test',
+    messages: [
+      { role: 'system', content: 'Use tools when needed.' },
+      { role: 'user', content: 'Run 1 + 1.' }
+    ],
+    tools: [tool],
+    stream: true
+  }, false);
+
+  assert.equal(request.url, 'https://api.anthropic.com/v1/messages');
+  assert.deepEqual(request.body.tools, [{
+    name: 'sandbox_run_javascript',
+    description: 'Run code in an isolated iframe.',
+    input_schema: tool.function.parameters
+  }]);
+
+  const normalized = adapters.normalizePayload(profile, {
+    id: 'msg_tool_test',
+    model: 'claude-sonnet-test',
+    stop_reason: 'tool_use',
+    content: [
+      { type: 'text', text: 'I will calculate this.' },
+      { type: 'tool_use', id: 'toolu_123', name: 'sandbox_run_javascript', input: { code: '1 + 1' } }
+    ],
+    usage: { input_tokens: 9, output_tokens: 6 }
+  });
+  assert.equal(normalized.choices[0].finish_reason, 'tool_calls');
+  assert.equal(normalized.choices[0].message.content, 'I will calculate this.');
+  assert.deepEqual(normalized.choices[0].message.tool_calls, [{
+    id: 'toolu_123',
+    type: 'function',
+    function: { name: 'sandbox_run_javascript', arguments: '{"code":"1 + 1"}' }
+  }]);
+
+  const encoder = new TextEncoder();
+  const events = [
+    { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_stream', name: 'sandbox_run_javascript', input: {} } },
+    { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"code":"2 + 2"}' } },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: 'tool_use' } },
+    { type: 'message_stop' }
+  ];
+  const source = new Response(new ReadableStream({
+    start(controller) {
+      for (const event of events) {
+        controller.enqueue(encoder.encode('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n'));
+      }
+      controller.close();
+    }
+  }));
+  const streamText = await adapters.normalizeStream(source, profile, 'anthropic').text();
+  assert.match(streamText, /"id":"toolu_stream"/);
+  assert.match(streamText, /"name":"sandbox_run_javascript"/);
+  assert.ok(streamText.includes('"arguments":"{\\\"code\\\":\\\"2 + 2\\\"}"'));
+  assert.match(streamText, /"finish_reason":"tool_calls"/);
+  assert.match(streamText, /data: \[DONE\]/);
+});
+
 test('Anthropic browser mode adds the provider direct-browser opt-in header', () => {
   const profile = catalog.find((item) => item.id === 'anthropic');
   const browserHeaders = adapters.authHeaders(profile, 'anthropic-test-key', true);
