@@ -84,14 +84,18 @@
         continue;
       }
       if (raw.role === 'tool') {
-        output.push({
-          role: 'user',
-          content: [{
-            type: 'tool_result',
-            tool_use_id: String(raw.tool_call_id || 'unknown'),
-            content: typeof raw.content === 'string' ? raw.content : JSON.stringify(raw.content || '')
-          }]
-        });
+        const resultBlock = {
+          type: 'tool_result',
+          tool_use_id: String(raw.tool_call_id || 'unknown'),
+          content: typeof raw.content === 'string' ? raw.content : JSON.stringify(raw.content || '')
+        };
+        const previous = output[output.length - 1];
+        if (previous && previous.role === 'user' && Array.isArray(previous.content) &&
+            previous.content.every((part) => part && part.type === 'tool_result')) {
+          previous.content.push(resultBlock);
+        } else {
+          output.push({ role: 'user', content: [resultBlock] });
+        }
         continue;
       }
       if (raw.role !== 'user' && raw.role !== 'assistant') continue;
@@ -481,9 +485,7 @@
           content: text || null,
           ...(toolCalls.length ? { tool_calls: toolCalls } : {})
         },
-        finish_reason: toolCalls.length ? 'tool_calls' :
-          (payload && payload.stop_reason === 'end_turn' ? 'stop' :
-            (payload && payload.stop_reason || 'stop'))
+        finish_reason: toolCalls.length ? 'tool_calls' : (payload && payload.stop_reason || 'stop')
       }],
       usage: {
         prompt_tokens: Number(payload && payload.usage && payload.usage.input_tokens) || 0,
