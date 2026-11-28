@@ -95,7 +95,31 @@
         continue;
       }
       if (raw.role !== 'user' && raw.role !== 'assistant') continue;
+
       const content = toAnthropicContent(raw.content);
+      if (raw.role === 'assistant' && Array.isArray(raw.tool_calls) && raw.tool_calls.length) {
+        const blocks = typeof content === 'string'
+          ? (content ? [{ type: 'text', text: content }] : [])
+          : (Array.isArray(content) ? content.slice() : []);
+        for (const call of raw.tool_calls) {
+          const fn = call && call.function;
+          const name = String(fn && fn.name || '').trim();
+          if (!name) continue;
+          let input = {};
+          try {
+            const parsed = JSON.parse(typeof fn.arguments === 'string' ? fn.arguments : '{}');
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) input = parsed;
+          } catch {}
+          blocks.push({
+            type: 'tool_use',
+            id: String(call.id || 'toolu_' + output.length + '_' + blocks.length),
+            name,
+            input
+          });
+        }
+        if (blocks.length) output.push({ role: 'assistant', content: blocks });
+        continue;
+      }
       if (content === '') continue;
       output.push({ role: raw.role, content });
     }
@@ -122,6 +146,27 @@
         stream: options && options.stream === true
       };
       if (converted.system) body.system = converted.system;
+      const anthropicTools = (Array.isArray(options && options.tools) ? options.tools : [])
+        .filter((tool) => tool && tool.type === 'function' && tool.function &&
+          typeof tool.function.name === 'string' && tool.function.name.trim())
+        .map((tool) => ({
+          name: tool.function.name.trim(),
+          ...(typeof tool.function.description === 'string' && tool.function.description
+            ? { description: tool.function.description }
+            : {}),
+          input_schema: tool.function.parameters && typeof tool.function.parameters === 'object'
+            ? tool.function.parameters
+            : { type: 'object', properties: {} }
+        }));
+      if (anthropicTools.length) body.tools = anthropicTools;
+      if (options && options.toolChoice) {
+        const choice = options.toolChoice;
+        if (choice === 'auto' || choice === 'any' || choice === 'none') body.tool_choice = { type: choice };
+        else if (choice && typeof choice === 'object' && choice.type === 'function' &&
+                 choice.function && typeof choice.function.name === 'string') {
+          body.tool_choice = { type: 'tool', name: choice.function.name };
+        }
+      }
       const temperature = options && options.temperature;
       if (temperature !== '' && temperature !== null && temperature !== undefined && Number.isFinite(Number(temperature))) {
         body.temperature = Math.max(0, Math.min(1, Number(temperature)));
@@ -417,13 +462,28 @@
     const blocks = Array.isArray(payload && payload.content) ? payload.content : [];
     const text = blocks.filter((part) => part && part.type === 'text')
       .map((part) => String(part.text || '')).join('');
+    const toolCalls = blocks.filter((part) => part && part.type === 'tool_use' && part.name)
+      .map((part) => ({
+        id: String(part.id || ''),
+        type: 'function',
+        function: {
+          name: String(part.name),
+          arguments: JSON.stringify(part.input && typeof part.input === 'object' ? part.input : {})
+        }
+      }));
     return {
       id: payload && payload.id,
       model: payload && payload.model,
       choices: [{
         index: 0,
-        message: { role: 'assistant', content: text },
-        finish_reason: payload && payload.stop_reason || 'stop'
+        message: {
+          role: 'assistant',
+          content: text || null,
+          ...(toolCalls.length ? { tool_calls: toolCalls } : {})
+        },
+        finish_reason: toolCalls.length ? 'tool_calls' :
+          (payload && payload.stop_reason === 'end_turn' ? 'stop' :
+            (payload && payload.stop_reason || 'stop'))
       }],
       usage: {
         prompt_tokens: Number(payload && payload.usage && payload.usage.input_tokens) || 0,
@@ -629,6 +689,8 @@
     const encoder = new TextEncoder();
     let buffer = '';
     let finished = false;
+    const toolIndexes = new Map();
+    let nextToolIndex = 0;
 
     function openAiChunk(delta, finishReason) {
       return 'data: ' + JSON.stringify({
@@ -648,12 +710,40 @@
       let payload;
       try { payload = JSON.parse(data.join('\n')); } catch { return ''; }
 
+      if (name === 'content_block_start' && payload.content_block &&
+          payload.content_block.type === 'tool_use') {
+        const block = payload.content_block;
+        const toolIndex = nextToolIndex++;
+        toolIndexes.set(Number(payload.index), toolIndex);
+        return openAiChunk({
+          tool_calls: [{
+            index: toolIndex,
+            id: String(block.id || ''),
+            type: 'function',
+            function: { name: String(block.name || ''), arguments: '' }
+          }]
+        });
+      }
       if (name === 'content_block_delta' && payload.delta && payload.delta.type === 'text_delta') {
         return openAiChunk({ content: String(payload.delta.text || '') });
       }
+      if (name === 'content_block_delta' && payload.delta &&
+          payload.delta.type === 'input_json_delta') {
+        const toolIndex = toolIndexes.get(Number(payload.index));
+        if (toolIndex === undefined) return '';
+        return openAiChunk({
+          tool_calls: [{
+            index: toolIndex,
+            function: { arguments: String(payload.delta.partial_json || '') }
+          }]
+        });
+      }
       if (name === 'message_delta') {
         const reason = payload.delta && payload.delta.stop_reason;
-        return openAiChunk({}, reason === 'end_turn' ? 'stop' : (reason || null));
+        const finishReason = reason === 'end_turn' ? 'stop'
+          : reason === 'tool_use' ? 'tool_calls'
+            : reason === 'max_tokens' ? 'length' : (reason || null);
+        return openAiChunk({}, finishReason);
       }
       if (name === 'message_stop') {
         finished = true;
