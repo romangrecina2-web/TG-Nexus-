@@ -1489,7 +1489,7 @@ test('per-user settings and provider-independent web search tool reach a non-Ope
       }
     }
   }]);
-  assert.equal(request.max_tool_calls, 5);
+  assert.equal(request.max_tool_calls, undefined, 'Chat Completions must not receive the Responses-only max_tool_calls field.');
 });
 
 
