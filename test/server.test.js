@@ -296,6 +296,114 @@ test('sync endpoint returns only the authenticated user state and accepts valid 
   });
 });
 
+async function postWebSearch(baseUrl, payload, origin) {
+  const headers = { 'content-type': 'application/json' };
+  if (origin) headers.origin = origin;
+  const response = await fetch(baseUrl + '/api/web-search', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload)
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+test('web search endpoint authenticates Telegram, requires consent and PRO, and normalizes HTTPS sources', async () => {
+  const token = process.env.BOT_TOKEN;
+  const now = Date.now();
+  const initData = signInitData({
+    botToken: token,
+    userId: 987650,
+    authDate: Math.floor(now / 1000)
+  });
+  const user = { termsAcceptedVersion: '2026-11-26-v2' };
+  let upstreamRequest = null;
+  const bot = {
+    store: { enabled: true, getUser: () => user },
+    getSyncState() {
+      return { plan: { tier: 'pro', admin: false }, pro: { active: true } };
+    }
+  };
+  const server = createServer({
+    botChat: bot,
+    webSearchDependencies: {
+      endpoint: 'https://search.example/v1/search',
+      apiKey: 'server-only-test-key',
+      fetchImpl: async (url, request) => {
+        assert.equal(url, 'https://search.example/v1/search');
+        upstreamRequest = {
+          headers: request.headers,
+          body: JSON.parse(request.body)
+        };
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            results: [
+              { title: 'Verified source', url: 'https://example.com/article', content: 'Relevant excerpt.', published_date: '2026-11-28' },
+              { title: 'Unsafe scheme', url: 'javascript:alert(1)', content: 'Must be discarded.' },
+              { title: 'HTTP source', url: 'http://example.com/page', content: 'Must be discarded.' },
+              { title: 'Second source', link: 'https://docs.example.com/page', snippet: 'Documentation excerpt.' }
+            ]
+          })
+        };
+      }
+    }
+  });
+
+  await withListeningServer(server, async (baseUrl) => {
+    const forged = await postWebSearch(baseUrl, { initData: 'user=forged', query: 'test query' });
+    assert.equal(forged.status, 401);
+
+    const result = await postWebSearch(baseUrl, { initData, query: 'TG Nexus web search' });
+    assert.equal(result.status, 200);
+    assert.equal(result.body.ok, true);
+    assert.equal(upstreamRequest.body.query, 'TG Nexus web search');
+    assert.equal(upstreamRequest.body.max_results, 5);
+    assert.equal(upstreamRequest.headers.authorization, 'Bearer server-only-test-key');
+    assert.deepEqual(result.body.results.map((item) => item.url), [
+      'https://example.com/article',
+      'https://docs.example.com/page'
+    ]);
+    assert.equal(JSON.stringify(result.body).includes('server-only-test-key'), false);
+  });
+});
+
+test('web search rejects users without current consent or PRO access and reports missing backend config', async () => {
+  const token = process.env.BOT_TOKEN;
+  const initData = signInitData({
+    botToken: token,
+    userId: 987651,
+    authDate: Math.floor(Date.now() / 1000)
+  });
+  let user = { termsAcceptedVersion: 'old-version' };
+  let tier = 'pro';
+  const bot = {
+    store: { enabled: true, getUser: () => user },
+    getSyncState() { return { plan: { tier }, pro: { active: tier === 'pro' } }; }
+  };
+  const server = createServer({
+    botChat: bot,
+    webSearchDependencies: { endpoint: '' }
+  });
+
+  await withListeningServer(server, async (baseUrl) => {
+    const noConsent = await postWebSearch(baseUrl, { initData, query: 'search test' });
+    assert.equal(noConsent.status, 403);
+    assert.match(noConsent.body.error, /условия использования/i);
+
+    user = { termsAcceptedVersion: '2026-11-26-v2' };
+    tier = 'free';
+    const noPro = await postWebSearch(baseUrl, { initData, query: 'search test' });
+    assert.equal(noPro.status, 403);
+    assert.match(noPro.body.error, /PRO/i);
+
+    tier = 'pro';
+    const missingConfig = await postWebSearch(baseUrl, { initData, query: 'search test' });
+    assert.equal(missingConfig.status, 503);
+    assert.match(missingConfig.body.error, /WEB_SEARCH_API_URL/);
+  });
+});
+
 test('successful_payment message updates reach the PRO entitlement handler', async () => {
   const received = [];
   const user = { termsAcceptedVersion: '2026-11-26-v2' };
