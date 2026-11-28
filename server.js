@@ -560,7 +560,7 @@ async function handleWebhook(req, res, dependencies = {}) {
     webhookDiagnostics.rejectedRequests += 1;
     return json(res, 403, { ok: false });
   }
-  if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+  if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
     return json(res, 415, { ok: false });
   }
 
