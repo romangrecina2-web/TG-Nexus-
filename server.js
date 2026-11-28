@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const { URL } = require('node:url');
 const { createBotChat, BOT_COMMANDS } = require('./bot-chat');
+const WEB_SEARCH = require('./web-search');
 
 const BOT_TOKEN = process.env.BOT_TOKEN || '';
 const configuredWebAppUrl = String(process.env.WEB_APP_URL || '').trim();
@@ -693,7 +694,7 @@ async function handleSync(req, res, bot = botChat) {
 }
 
 async function handleWebSearch(req, res, bot = botChat, dependencies = {}) {
-  if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+  if (!/^application\\/json(?:\\s*;|$)/i.test(req.headers['content-type'] || '')) {
     return json(res, 415, { ok: false, error: 'Ожидается Content-Type: application/json.' });
   }
 
@@ -719,14 +720,14 @@ async function handleWebSearch(req, res, bot = botChat, dependencies = {}) {
     return json(res, 503, { ok: false, error: 'Защищённое хранилище временно недоступно.' });
   }
   if (!hasAcceptedTerms(bot, auth.id)) {
-    return json(res, 403, { ok: false, error: 'Сначала примите актуальные условия использования TG Nexus.' });
+    return json(res, 403, { ok: false, error: 'Сначала примите актуальные условия использования.' });
   }
 
   let state;
   try {
     state = bot.getSyncState(auth.id);
   } catch {
-    return json(res, 503, { ok: false, error: 'Не удалось проверить доступ к поиску.' });
+    return json(res, 503, { ok: false, error: 'Не удалось проверить подписку. Попробуйте позже.' });
   }
   const proActive = !!(state && (
     state.plan && (state.plan.tier === 'pro' || state.plan.admin === true) ||
@@ -744,88 +745,21 @@ async function handleWebSearch(req, res, bot = botChat, dependencies = {}) {
     return json(res, 400, { ok: false, error: 'Поисковый запрос должен содержать от 2 до 500 символов.' });
   }
 
-  const endpointValue = String(
-    dependencies.endpoint !== undefined ? dependencies.endpoint : process.env.WEB_SEARCH_API_URL || ''
-  ).trim();
-  let endpoint;
   try {
-    endpoint = new URL(endpointValue);
-    const host = endpoint.hostname.toLowerCase();
-    const ipLiteral = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.startsWith('[');
-    if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password ||
-        endpoint.search || endpoint.hash || host === 'localhost' ||
-        host.endsWith('.localhost') || host.endsWith('.local') || ipLiteral) {
-      throw new Error('Invalid search endpoint.');
-    }
-  } catch {
-    return json(res, 503, {
-      ok: false,
-      error: 'Поиск ещё не настроен на сервере. Администратору нужно указать WEB_SEARCH_API_URL.'
+    const results = await WEB_SEARCH.searchWeb(query, {
+      endpoint: dependencies.endpoint,
+      apiKey: dependencies.apiKey,
+      fetchImpl: typeof dependencies.fetchImpl === 'function' ? dependencies.fetchImpl : fetch
     });
-  }
-
-  const fetchImpl = typeof dependencies.fetchImpl === 'function' ? dependencies.fetchImpl : fetch;
-  const apiKey = String(
-    dependencies.apiKey !== undefined ? dependencies.apiKey : process.env.WEB_SEARCH_API_KEY || ''
-  ).trim();
-  const headers = { 'content-type': 'application/json', accept: 'application/json' };
-  if (apiKey) headers.authorization = 'Bearer ' + apiKey;
-
-  let response;
-  let result;
-  try {
-    response = await fetchImpl(endpoint.toString(), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({ query, max_results: 5 }),
-      signal: AbortSignal.timeout(20_000)
-    });
-    result = await response.json().catch(() => ({}));
+    return json(res, 200, { ok: true, query, results });
   } catch (error) {
-    const timedOut = error && (error.name === 'TimeoutError' || error.name === 'AbortError');
-    return json(res, 502, {
+    const message = String(error && error.message || 'Не удалось выполнить поиск.');
+    const status = Number.isInteger(error && error.status) ? error.status : 502;
+    return json(res, status, {
       ok: false,
-      error: timedOut
-        ? 'Поиск не ответил вовремя. Повторите запрос.'
-        : 'Не удалось связаться с поисковым сервисом.'
+      error: message.slice(0, 300)
     });
   }
-
-  if (!response.ok) {
-    if (response.status === 429) {
-      return json(res, 429, { ok: false, error: 'Поисковый сервис временно ограничил запросы. Попробуйте позже.' });
-    }
-    if (response.status === 401 || response.status === 403) {
-      return json(res, 503, {
-        ok: false,
-        error: 'Поисковый сервис не принял ключ. Проверьте WEB_SEARCH_API_KEY в настройках Render.'
-      });
-    }
-    return json(res, 502, { ok: false, error: 'Поисковый сервис вернул ошибку. Повторите попытку позже.' });
-  }
-
-
-  const sourceResults = Array.isArray(result && result.results) ? result.results
-    : (Array.isArray(result && result.data) ? result.data : []);
-  const results = sourceResults.slice(0, 5)
-    .map((item) => {
-      if (!item || typeof item !== 'object') return null;
-      let url = '';
-      try {
-        const parsed = new URL(String(item.url || item.link || ''));
-        if (parsed.protocol !== 'https:') return null;
-        url = parsed.toString();
-      } catch {
-        return null;
-      }
-      const title = String(item.title || item.name || 'Источник').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
-      const content = String(item.content || item.snippet || item.description || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 1_600);
-      const publishedDate = String(item.published_date || item.publishedAt || item.date || '').slice(0, 40);
-      return { title, url, content, publishedDate };
-    })
-    .filter(Boolean);
-
-  return json(res, 200, { ok: true, query, results });
 }
 
 async function handleSendCode(req, res) {
