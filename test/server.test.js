@@ -368,7 +368,7 @@ test('web search endpoint authenticates Telegram, requires consent and PRO, and 
   });
 });
 
-test('web search rejects users without current consent or PRO access and reports missing backend config', async () => {
+test('web search rejects users without consent or PRO and falls back to built-in search without API config', async () => {
   const token = process.env.BOT_TOKEN;
   const initData = signInitData({
     botToken: token,
@@ -381,9 +381,18 @@ test('web search rejects users without current consent or PRO access and reports
     store: { enabled: true, getUser: () => user },
     getSyncState() { return { plan: { tier }, pro: { active: tier === 'pro' } }; }
   };
+  const searchCalls = [];
+  const html = '<div class="result"><a class="result__a" href="https://example.com/today">Today</a>' +
+    '<a class="result__snippet">Current date source excerpt.</a></div>';
   const server = createServer({
     botChat: bot,
-    webSearchDependencies: { endpoint: '' }
+    webSearchDependencies: {
+      endpoint: '',
+      fetchImpl: async (url, request) => {
+        searchCalls.push({ url, request });
+        return { ok: true, status: 200, text: async () => html };
+      }
+    }
   });
 
   await withListeningServer(server, async (baseUrl) => {
@@ -398,9 +407,15 @@ test('web search rejects users without current consent or PRO access and reports
     assert.match(noPro.body.error, /PRO/i);
 
     tier = 'pro';
-    const missingConfig = await postWebSearch(baseUrl, { initData, query: 'search test' });
-    assert.equal(missingConfig.status, 503);
-    assert.match(missingConfig.body.error, /WEB_SEARCH_API_URL/);
+    const fallback = await postWebSearch(baseUrl, { initData, query: 'search test' });
+    assert.equal(fallback.status, 200);
+    assert.equal(fallback.body.ok, true);
+    assert.equal(fallback.body.results[0].url, 'https://example.com/today');
+    assert.equal(fallback.body.results[0].content, 'Current date source excerpt.');
+    assert.equal(searchCalls.length, 1);
+    assert.equal(searchCalls[0].url, 'https://html.duckduckgo.com/html/');
+    assert.equal(searchCalls[0].request.method, 'POST');
+    assert.match(searchCalls[0].request.body, /q=search\+test/);
   });
 });
 
