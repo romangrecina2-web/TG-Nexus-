@@ -261,6 +261,7 @@ function createRateLimiter(options = {}) {
 
 const checkRateLimit = createRateLimiter();
 const checkSyncRateLimit = createRateLimiter({ limit: 120, globalLimit: 1_000 });
+const checkWebSearchRateLimit = createRateLimiter({ limit: 10, globalLimit: 120, windowMs: 60_000, maxUsers: 5_000 });
 
 function safeFileName(value) {
   let name = String(value || 'code.txt').split(/[\\/]/).pop();
@@ -691,6 +692,127 @@ async function handleSync(req, res, bot = botChat) {
   }
 }
 
+async function handleWebSearch(req, res, bot = botChat, dependencies = {}) {
+  if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+    return json(res, 415, { ok: false, error: 'Ожидается Content-Type: application/json.' });
+  }
+
+  let payload;
+  try {
+    payload = parseJson(await readBody(req, 16 * 1024));
+  } catch (error) {
+    return json(res, error.status || 400, {
+      ok: false,
+      error: error.status === 413 ? 'Запрос поиска слишком большой.' : 'Некорректный JSON.'
+    });
+  }
+
+  const auth = validateTelegramInitData(payload && payload.initData);
+  if (!auth) {
+    return json(res, 401, {
+      ok: false,
+      error: 'Не удалось подтвердить сессию Telegram. Перезапустите Mini App из чата с ботом.'
+    });
+  }
+  if (!bot || !bot.store || !bot.store.enabled ||
+      typeof bot.getSyncState !== 'function') {
+    return json(res, 503, { ok: false, error: 'Защищённое хранилище временно недоступно.' });
+  }
+  if (!hasAcceptedTerms(bot, auth.id)) {
+    return json(res, 403, { ok: false, error: 'Сначала примите актуальные условия использования TG Nexus.' });
+  }
+
+  let state;
+  try {
+    state = bot.getSyncState(auth.id);
+  } catch {
+    return json(res, 503, { ok: false, error: 'Не удалось проверить доступ к поиску.' });
+  }
+  const proActive = !!(state && (
+    state.plan && (state.plan.tier === 'pro' || state.plan.admin === true) ||
+    state.pro && state.pro.active === true
+  ));
+  if (!proActive) {
+    return json(res, 403, { ok: false, error: 'Интернет-поиск доступен в TG Nexus PRO.' });
+  }
+  if (!checkWebSearchRateLimit(auth.id)) {
+    return json(res, 429, { ok: false, error: 'Слишком много поисковых запросов. Подождите минуту.' });
+  }
+
+  const query = typeof payload.query === 'string' ? payload.query.trim() : '';
+  if (query.length < 2 || query.length > 500) {
+    return json(res, 400, { ok: false, error: 'Поисковый запрос должен содержать от 2 до 500 символов.' });
+  }
+
+  const fetchImpl = typeof dependencies.fetchImpl === 'function' ? dependencies.fetchImpl : fetch;
+  const apiKey = String(
+    dependencies.apiKey !== undefined ? dependencies.apiKey : process.env.TAVILY_API_KEY || ''
+  ).trim();
+  const headers = { 'content-type': 'application/json', accept: 'application/json' };
+  if (apiKey) headers.authorization = 'Bearer ' + apiKey;
+
+  let response;
+  let result;
+  try {
+    response = await fetchImpl('https://api.tavily.com/search', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        query,
+        search_depth: 'basic',
+        topic: 'general',
+        max_results: 5,
+        include_answer: false,
+        include_raw_content: false
+      }),
+      signal: AbortSignal.timeout(20_000)
+    });
+    result = await response.json().catch(() => ({}));
+  } catch (error) {
+    const timedOut = error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+    return json(res, 502, {
+      ok: false,
+      error: timedOut
+        ? 'Поиск не ответил вовремя. Повторите запрос.'
+        : 'Не удалось связаться с поисковым сервисом.'
+    });
+  }
+
+  if (!response.ok) {
+    if (response.status === 429 || response.status === 432 || response.status === 433) {
+      return json(res, 429, { ok: false, error: 'Поисковый сервис временно ограничил запросы. Попробуйте позже.' });
+    }
+    if (response.status === 401 || response.status === 403) {
+      return json(res, 503, {
+        ok: false,
+        error: 'Поисковый сервис не принял ключ. Проверьте TAVILY_API_KEY в настройках Render.'
+      });
+    }
+    return json(res, 502, { ok: false, error: 'Поисковый сервис вернул ошибку. Повторите попытку позже.' });
+  }
+
+  const results = (Array.isArray(result && result.results) ? result.results : [])
+    .slice(0, 5)
+    .map((item) => {
+      if (!item || typeof item !== 'object') return null;
+      let url = '';
+      try {
+        const parsed = new URL(String(item.url || ''));
+        if (parsed.protocol !== 'https:') return null;
+        url = parsed.toString();
+      } catch {
+        return null;
+      }
+      const title = String(item.title || 'Источник').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
+      const content = String(item.content || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 1_600);
+      const publishedDate = String(item.published_date || '').slice(0, 40);
+      return { title, url, content, publishedDate };
+    })
+    .filter(Boolean);
+
+  return json(res, 200, { ok: true, query, results });
+}
+
 async function handleSendCode(req, res) {
   if (!BOT_TOKEN) return json(res, 503, { ok: false, error: 'На сервере не настроен BOT_TOKEN.' });
 
@@ -859,6 +981,7 @@ function scheduleWebhookMaintenance(attempt = 0) {
 
 function createServer(options = {}) {
   const webhookDependencies = options.webhookDependencies || {};
+  const webSearchDependencies = options.webSearchDependencies || {};
   const server = http.createServer((req, res) => {
     Promise.resolve().then(async () => {
       const url = new URL(req.url, 'http://localhost');
@@ -910,6 +1033,9 @@ function createServer(options = {}) {
       if (req.method === 'POST' && url.pathname === '/api/sync') {
         return handleSync(req, res, options.botChat || botChat);
       }
+      if (req.method === 'POST' && url.pathname === '/api/web-search') {
+        return handleWebSearch(req, res, options.botChat || botChat, webSearchDependencies);
+      }
       return json(res, 404, { ok: false, error: 'Not found.' });
     }).catch(() => {
       if (!res.headersSent) json(res, 500, { ok: false, error: 'Internal server error.' });
@@ -960,6 +1086,7 @@ module.exports = {
   MAX_INIT_DATA_AGE_SECONDS,
   createRateLimiter,
   createServer,
+  handleWebSearch,
   isRetryableWebhookError,
   processTelegramUpdate,
   safeFileName,
