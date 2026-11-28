@@ -446,7 +446,7 @@
           content: text || null,
           ...(toolCalls.length ? { tool_calls: toolCalls } : {})
         },
-        finish_reason: toolCalls.length ? 'tool_calls' : 'stop'
+        finish_reason: toolCalls.length ? 'tool_calls' : (payload && payload.stop_reason || 'stop')
       }],
       usage: {
         prompt_tokens: inputTokens,
