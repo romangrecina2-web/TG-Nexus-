@@ -24,6 +24,7 @@ jobs:
           node --check app.js
           node --check provider-catalog.js
           node --check provider-adapters.js
+          node --check web-search.js
           node --check sandbox.js
           node --check secure-key-storage.js
       - name: Unit tests
