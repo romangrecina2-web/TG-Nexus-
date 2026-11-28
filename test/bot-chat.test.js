@@ -151,7 +151,7 @@ test('Telegram photos with captions and without captions reach the provider as i
     },
     fetchImpl: async (url, request) => {
       const target = String(url);
-      if (target.includes('/file/bot/test-bot-token/')) {
+      if (target.includes('/file/bottest-bot-token/')) {
         return {
           ok: true,
           status: 200,
