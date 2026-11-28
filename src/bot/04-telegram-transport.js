@@ -93,6 +93,72 @@ function createBotChat(options = {}) {
     return result.result;
   }
 
+  const MAX_TELEGRAM_IMAGE_BYTES = 5 * 1024 * 1024;
+  const SUPPORTED_TELEGRAM_IMAGE_TYPES = new Set([
+    'image/jpeg', 'image/png', 'image/webp', 'image/gif'
+  ]);
+
+  async function downloadTelegramImage(fileId, fallbackMimeType = '') {
+    const normalizedFileId = String(fileId || '').trim();
+    if (!normalizedFileId) throw new Error('Telegram image is missing a file ID.');
+
+    const file = await telegramRequest('getFile', { file_id: normalizedFileId }, { timeoutMs: 15_000 });
+    const filePath = String(file && file.file_path || '');
+    const pathSegments = filePath.split('/');
+    if (!filePath || pathSegments.some((segment) =>
+      !segment || segment === '.' || segment === '..' || !/^[A-Za-z0-9._-]+$/.test(segment))) {
+      throw new Error('Telegram returned an invalid image file path.');
+    }
+
+    const declaredSize = Number(file && file.file_size) || 0;
+    if (declaredSize > MAX_TELEGRAM_IMAGE_BYTES) {
+      throw new Error('Изображение слишком большое. Максимальный размер — 5 МБ.');
+    }
+
+    const encodedPath = pathSegments.map(encodeURIComponent).join('/');
+    const fileUrl = 'https://api.telegram.org/file/bot' + botToken + '/' + encodedPath;
+    const response = await fetchImpl(fileUrl, {
+      signal: AbortSignal.timeout(30_000)
+    });
+    if (!response.ok) {
+      throw new Error('Не удалось скачать изображение из Telegram (HTTP ' + response.status + ').');
+    }
+
+    const responseMimeType = String(
+      response.headers && typeof response.headers.get === 'function'
+        ? response.headers.get('content-type') || ''
+        : ''
+    ).split(';')[0].trim().toLowerCase();
+    const extension = filePath.toLowerCase().split('.').pop();
+    const extensionMimeType = ({
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      png: 'image/png',
+      webp: 'image/webp',
+      gif: 'image/gif'
+    })[extension] || '';
+    const fallback = String(fallbackMimeType || '').split(';')[0].trim().toLowerCase();
+    const mimeType = SUPPORTED_TELEGRAM_IMAGE_TYPES.has(responseMimeType)
+      ? responseMimeType
+      : (!responseMimeType || responseMimeType === 'application/octet-stream')
+        ? (SUPPORTED_TELEGRAM_IMAGE_TYPES.has(fallback) ? fallback : extensionMimeType)
+        : '';
+    if (!SUPPORTED_TELEGRAM_IMAGE_TYPES.has(mimeType)) {
+      throw new Error('Telegram вернул неподдерживаемый формат изображения.');
+    }
+    if (typeof response.arrayBuffer !== 'function') {
+      throw new Error('Telegram image response did not contain readable file data.');
+    }
+
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!bytes.length) throw new Error('Telegram returned an empty image file.');
+    if (bytes.length > MAX_TELEGRAM_IMAGE_BYTES) {
+      throw new Error('Изображение слишком большое. Максимальный размер — 5 МБ.');
+    }
+
+    return 'data:' + mimeType + ';base64,' + bytes.toString('base64');
+  }
+
   async function defaultSendTelegramMessage(chatId, text, sendOptions = {}) {
     return telegramRequest('sendMessage', { chat_id: chatId, text, ...sendOptions });
   }

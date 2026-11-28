@@ -978,6 +978,72 @@ function createBotChat(options = {}) {
     return result.result;
   }
 
+  const MAX_TELEGRAM_IMAGE_BYTES = 5 * 1024 * 1024;
+  const SUPPORTED_TELEGRAM_IMAGE_TYPES = new Set([
+    'image/jpeg', 'image/png', 'image/webp', 'image/gif'
+  ]);
+
+  async function downloadTelegramImage(fileId, fallbackMimeType = '') {
+    const normalizedFileId = String(fileId || '').trim();
+    if (!normalizedFileId) throw new Error('Telegram image is missing a file ID.');
+
+    const file = await telegramRequest('getFile', { file_id: normalizedFileId }, { timeoutMs: 15_000 });
+    const filePath = String(file && file.file_path || '');
+    const pathSegments = filePath.split('/');
+    if (!filePath || pathSegments.some((segment) =>
+      !segment || segment === '.' || segment === '..' || !/^[A-Za-z0-9._-]+$/.test(segment))) {
+      throw new Error('Telegram returned an invalid image file path.');
+    }
+
+    const declaredSize = Number(file && file.file_size) || 0;
+    if (declaredSize > MAX_TELEGRAM_IMAGE_BYTES) {
+      throw new Error('Изображение слишком большое. Максимальный размер — 5 МБ.');
+    }
+
+    const encodedPath = pathSegments.map(encodeURIComponent).join('/');
+    const fileUrl = 'https://api.telegram.org/file/bot' + botToken + '/' + encodedPath;
+    const response = await fetchImpl(fileUrl, {
+      signal: AbortSignal.timeout(30_000)
+    });
+    if (!response.ok) {
+      throw new Error('Не удалось скачать изображение из Telegram (HTTP ' + response.status + ').');
+    }
+
+    const responseMimeType = String(
+      response.headers && typeof response.headers.get === 'function'
+        ? response.headers.get('content-type') || ''
+        : ''
+    ).split(';')[0].trim().toLowerCase();
+    const extension = filePath.toLowerCase().split('.').pop();
+    const extensionMimeType = ({
+      jpg: 'image/jpeg',
+      jpeg: 'image/jpeg',
+      png: 'image/png',
+      webp: 'image/webp',
+      gif: 'image/gif'
+    })[extension] || '';
+    const fallback = String(fallbackMimeType || '').split(';')[0].trim().toLowerCase();
+    const mimeType = SUPPORTED_TELEGRAM_IMAGE_TYPES.has(responseMimeType)
+      ? responseMimeType
+      : (!responseMimeType || responseMimeType === 'application/octet-stream')
+        ? (SUPPORTED_TELEGRAM_IMAGE_TYPES.has(fallback) ? fallback : extensionMimeType)
+        : '';
+    if (!SUPPORTED_TELEGRAM_IMAGE_TYPES.has(mimeType)) {
+      throw new Error('Telegram вернул неподдерживаемый формат изображения.');
+    }
+    if (typeof response.arrayBuffer !== 'function') {
+      throw new Error('Telegram image response did not contain readable file data.');
+    }
+
+    const bytes = Buffer.from(await response.arrayBuffer());
+    if (!bytes.length) throw new Error('Telegram returned an empty image file.');
+    if (bytes.length > MAX_TELEGRAM_IMAGE_BYTES) {
+      throw new Error('Изображение слишком большое. Максимальный размер — 5 МБ.');
+    }
+
+    return 'data:' + mimeType + ';base64,' + bytes.toString('base64');
+  }
+
   async function defaultSendTelegramMessage(chatId, text, sendOptions = {}) {
     return telegramRequest('sendMessage', { chat_id: chatId, text, ...sendOptions });
   }
@@ -2877,10 +2943,53 @@ function getSettingsUrl() {
     const providerBase = normalizeApiBase(user.apiBaseUrl || apiBaseUrl);
     if (!providerBase) throw new Error('Provider endpoint is not configured.');
     const profile = providerProfile(user, providerBase);
-    const history = chat.messages.slice(-MAX_MESSAGES_PER_CHAT).map((message) => ({
-      role: message.role,
-      content: message.content
-    }));
+    const recentMessages = chat.messages.slice(-MAX_MESSAGES_PER_CHAT);
+    const selectedImageAttachments = new Set();
+    let selectedImageCount = 0;
+    for (let messageIndex = recentMessages.length - 1;
+      messageIndex >= 0 && selectedImageCount < 3; messageIndex -= 1) {
+      const attachments = recentMessages[messageIndex] &&
+        Array.isArray(recentMessages[messageIndex].attachments)
+        ? recentMessages[messageIndex].attachments
+        : [];
+      for (let attachmentIndex = attachments.length - 1;
+        attachmentIndex >= 0 && selectedImageCount < 3; attachmentIndex -= 1) {
+        const attachment = attachments[attachmentIndex];
+        if (attachment && attachment.type === 'image' &&
+            typeof attachment.fileId === 'string' && attachment.fileId.trim()) {
+          selectedImageAttachments.add(messageIndex + ':' + attachmentIndex);
+          selectedImageCount += 1;
+        }
+      }
+    }
+
+    const history = [];
+    for (let messageIndex = 0; messageIndex < recentMessages.length; messageIndex += 1) {
+      const message = recentMessages[messageIndex];
+      let content = message.content;
+      const attachments = message && Array.isArray(message.attachments)
+        ? message.attachments
+        : [];
+      if (message.role === 'user' && attachments.length) {
+        const parts = [];
+        if (typeof message.content === 'string' && message.content) {
+          parts.push({ type: 'text', text: message.content });
+        }
+        let includedImage = false;
+        for (let attachmentIndex = 0; attachmentIndex < attachments.length; attachmentIndex += 1) {
+          if (!selectedImageAttachments.has(messageIndex + ':' + attachmentIndex)) continue;
+          const attachment = attachments[attachmentIndex];
+          const imageUrl = await downloadTelegramImage(attachment.fileId, attachment.mimeType);
+          parts.push({
+            type: 'image_url',
+            image_url: { url: imageUrl, detail: 'auto' }
+          });
+          includedImage = true;
+        }
+        if (includedImage) content = parts;
+      }
+      history.push({ role: message.role, content });
+    }
     const userSettings = getEffectiveUserSettings(user.id, user.settings || {});
     const userPrompt = typeof userSettings.systemPrompt === 'string' && userSettings.systemPrompt.trim()
       ? userSettings.systemPrompt.trim()
@@ -3606,6 +3715,30 @@ async function handlePromoListCommand(chatId, userId) {
   return true;
 }
 
+  function getTelegramImageAttachment(message) {
+    const photos = Array.isArray(message && message.photo)
+      ? message.photo.filter((photo) => photo && typeof photo.file_id === 'string' && photo.file_id.trim())
+      : [];
+    if (photos.length) {
+      const photo = photos.slice().sort((a, b) => {
+        const areaA = (Number(a.width) || 0) * (Number(a.height) || 0);
+        const areaB = (Number(b.width) || 0) * (Number(b.height) || 0);
+        if (areaA !== areaB) return areaB - areaA;
+        return (Number(b.file_size) || 0) - (Number(a.file_size) || 0);
+      })[0];
+      return { type: 'image', fileId: photo.file_id, mimeType: 'image/jpeg' };
+    }
+
+    const document = message && message.document;
+    const documentMimeType = String(document && document.mime_type || '')
+      .split(';')[0].trim().toLowerCase();
+    if (document && typeof document.file_id === 'string' && document.file_id.trim() &&
+        ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(documentMimeType)) {
+      return { type: 'image', fileId: document.file_id, mimeType: documentMimeType };
+    }
+    return null;
+  }
+
   const pendingRegenerationRequests = new Set();
 
   async function finishGenerationFailure(indicator, text, requestId, buttonText) {
@@ -3619,7 +3752,7 @@ async function handlePromoListCommand(chatId, userId) {
     }
   }
 
-  async function handleUserMessage(message, user, text) {
+  async function handleUserMessage(message, user, text, imageAttachment = null) {
     let chat = activeChat(user);
     if (!chat) chat = createChat(user, nextChatTitle(user));
     if (!user.apiKey) {
@@ -3636,7 +3769,8 @@ async function handlePromoListCommand(chatId, userId) {
       id: crypto.randomUUID(),
       createdAt: Date.now(),
       role: 'user',
-      content: text.slice(0, MAX_MESSAGE_LENGTH)
+      content: text.slice(0, MAX_MESSAGE_LENGTH),
+      ...(imageAttachment ? { attachments: [{ ...imageAttachment }] } : {})
     };
     chat.messages.push(userMessage);
     chat.updatedAt = Date.now();
@@ -3808,7 +3942,7 @@ async function handlePromoListCommand(chatId, userId) {
     }
   }
 
-  async function processMessage(message, parsed, text) {
+  async function processMessage(message, parsed, text, imageAttachment = null) {
     const chatId = message.chat.id;
     const command = parsed && parsed.name;
 
@@ -4099,7 +4233,7 @@ async function handlePromoListCommand(chatId, userId) {
         await sendText(chatId, 'Неизвестная команда. Используйте /info для списка команд.');
         return true;
       }
-      await handleUserMessage(message, user, text);
+      await handleUserMessage(message, user, text, imageAttachment);
       return true;
     } catch (error) {
       if (error && error.telegramDeliveryFailure) throw error;
@@ -4109,12 +4243,17 @@ async function handlePromoListCommand(chatId, userId) {
   }
 
   async function handleMessage(message) {
-    if (!isPrivateUserMessage(message) || typeof message.text !== 'string') return false;
-    const text = message.text.trim();
-    if (!text) return false;
+    if (!isPrivateUserMessage(message)) return false;
+    const imageAttachment = getTelegramImageAttachment(message);
+    const rawText = typeof message.text === 'string' && message.text.trim()
+      ? message.text
+      : (typeof message.caption === 'string' ? message.caption : '');
+    const text = rawText.trim() ||
+      (imageAttachment ? 'Проанализируй прикреплённое изображение.' : '');
+    if (!text && !imageAttachment) return false;
     const parsed = parseCommand(text);
     try {
-      return await processMessage(message, parsed, text);
+      return await processMessage(message, parsed, text, imageAttachment);
     } catch (error) {
       if (error && error.telegramDeliveryFailure) throw error;
       await sendText(message.chat.id, 'Не удалось обработать сообщение. Повторите попытку позже.');

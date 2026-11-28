@@ -203,10 +203,53 @@
     const providerBase = normalizeApiBase(user.apiBaseUrl || apiBaseUrl);
     if (!providerBase) throw new Error('Provider endpoint is not configured.');
     const profile = providerProfile(user, providerBase);
-    const history = chat.messages.slice(-MAX_MESSAGES_PER_CHAT).map((message) => ({
-      role: message.role,
-      content: message.content
-    }));
+    const recentMessages = chat.messages.slice(-MAX_MESSAGES_PER_CHAT);
+    const selectedImageAttachments = new Set();
+    let selectedImageCount = 0;
+    for (let messageIndex = recentMessages.length - 1;
+      messageIndex >= 0 && selectedImageCount < 3; messageIndex -= 1) {
+      const attachments = recentMessages[messageIndex] &&
+        Array.isArray(recentMessages[messageIndex].attachments)
+        ? recentMessages[messageIndex].attachments
+        : [];
+      for (let attachmentIndex = attachments.length - 1;
+        attachmentIndex >= 0 && selectedImageCount < 3; attachmentIndex -= 1) {
+        const attachment = attachments[attachmentIndex];
+        if (attachment && attachment.type === 'image' &&
+            typeof attachment.fileId === 'string' && attachment.fileId.trim()) {
+          selectedImageAttachments.add(messageIndex + ':' + attachmentIndex);
+          selectedImageCount += 1;
+        }
+      }
+    }
+
+    const history = [];
+    for (let messageIndex = 0; messageIndex < recentMessages.length; messageIndex += 1) {
+      const message = recentMessages[messageIndex];
+      let content = message.content;
+      const attachments = message && Array.isArray(message.attachments)
+        ? message.attachments
+        : [];
+      if (message.role === 'user' && attachments.length) {
+        const parts = [];
+        if (typeof message.content === 'string' && message.content) {
+          parts.push({ type: 'text', text: message.content });
+        }
+        let includedImage = false;
+        for (let attachmentIndex = 0; attachmentIndex < attachments.length; attachmentIndex += 1) {
+          if (!selectedImageAttachments.has(messageIndex + ':' + attachmentIndex)) continue;
+          const attachment = attachments[attachmentIndex];
+          const imageUrl = await downloadTelegramImage(attachment.fileId, attachment.mimeType);
+          parts.push({
+            type: 'image_url',
+            image_url: { url: imageUrl, detail: 'auto' }
+          });
+          includedImage = true;
+        }
+        if (includedImage) content = parts;
+      }
+      history.push({ role: message.role, content });
+    }
     const userSettings = getEffectiveUserSettings(user.id, user.settings || {});
     const userPrompt = typeof userSettings.systemPrompt === 'string' && userSettings.systemPrompt.trim()
       ? userSettings.systemPrompt.trim()

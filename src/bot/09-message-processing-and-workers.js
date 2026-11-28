@@ -1,3 +1,27 @@
+  function getTelegramImageAttachment(message) {
+    const photos = Array.isArray(message && message.photo)
+      ? message.photo.filter((photo) => photo && typeof photo.file_id === 'string' && photo.file_id.trim())
+      : [];
+    if (photos.length) {
+      const photo = photos.slice().sort((a, b) => {
+        const areaA = (Number(a.width) || 0) * (Number(a.height) || 0);
+        const areaB = (Number(b.width) || 0) * (Number(b.height) || 0);
+        if (areaA !== areaB) return areaB - areaA;
+        return (Number(b.file_size) || 0) - (Number(a.file_size) || 0);
+      })[0];
+      return { type: 'image', fileId: photo.file_id, mimeType: 'image/jpeg' };
+    }
+
+    const document = message && message.document;
+    const documentMimeType = String(document && document.mime_type || '')
+      .split(';')[0].trim().toLowerCase();
+    if (document && typeof document.file_id === 'string' && document.file_id.trim() &&
+        ['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(documentMimeType)) {
+      return { type: 'image', fileId: document.file_id, mimeType: documentMimeType };
+    }
+    return null;
+  }
+
   const pendingRegenerationRequests = new Set();
 
   async function finishGenerationFailure(indicator, text, requestId, buttonText) {
@@ -11,7 +35,7 @@
     }
   }
 
-  async function handleUserMessage(message, user, text) {
+  async function handleUserMessage(message, user, text, imageAttachment = null) {
     let chat = activeChat(user);
     if (!chat) chat = createChat(user, nextChatTitle(user));
     if (!user.apiKey) {
@@ -28,7 +52,8 @@
       id: crypto.randomUUID(),
       createdAt: Date.now(),
       role: 'user',
-      content: text.slice(0, MAX_MESSAGE_LENGTH)
+      content: text.slice(0, MAX_MESSAGE_LENGTH),
+      ...(imageAttachment ? { attachments: [{ ...imageAttachment }] } : {})
     };
     chat.messages.push(userMessage);
     chat.updatedAt = Date.now();
@@ -200,7 +225,7 @@
     }
   }
 
-  async function processMessage(message, parsed, text) {
+  async function processMessage(message, parsed, text, imageAttachment = null) {
     const chatId = message.chat.id;
     const command = parsed && parsed.name;
 
@@ -491,7 +516,7 @@
         await sendText(chatId, 'Неизвестная команда. Используйте /info для списка команд.');
         return true;
       }
-      await handleUserMessage(message, user, text);
+      await handleUserMessage(message, user, text, imageAttachment);
       return true;
     } catch (error) {
       if (error && error.telegramDeliveryFailure) throw error;
@@ -501,12 +526,17 @@
   }
 
   async function handleMessage(message) {
-    if (!isPrivateUserMessage(message) || typeof message.text !== 'string') return false;
-    const text = message.text.trim();
-    if (!text) return false;
+    if (!isPrivateUserMessage(message)) return false;
+    const imageAttachment = getTelegramImageAttachment(message);
+    const rawText = typeof message.text === 'string' && message.text.trim()
+      ? message.text
+      : (typeof message.caption === 'string' ? message.caption : '');
+    const text = rawText.trim() ||
+      (imageAttachment ? 'Проанализируй прикреплённое изображение.' : '');
+    if (!text && !imageAttachment) return false;
     const parsed = parseCommand(text);
     try {
-      return await processMessage(message, parsed, text);
+      return await processMessage(message, parsed, text, imageAttachment);
     } catch (error) {
       if (error && error.telegramDeliveryFailure) throw error;
       await sendText(message.chat.id, 'Не удалось обработать сообщение. Повторите попытку позже.');

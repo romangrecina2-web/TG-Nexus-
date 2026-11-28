@@ -138,6 +138,70 @@ function makeBot(options = {}) {
   return { bot, dir, sent, richMessages, documents, attempts, actions, providerCalls, events, callbackAnswers, editedMessages, editedRichMessages };
 }
 
+test('Telegram photos with captions and without captions reach the provider as image inputs', async () => {
+  const imageBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  const providerPayloads = [];
+  const ctx = makeBot({
+    telegramApiCall: async (method, payload) => {
+      assert.equal(method, 'getFile');
+      return {
+        file_path: 'photos/' + payload.file_id + '.jpg',
+        file_size: imageBytes.length
+      };
+    },
+    fetchImpl: async (url, request) => {
+      const target = String(url);
+      if (target.includes('/file/bot/test-bot-token/')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: (name) => name.toLowerCase() === 'content-type' ? 'image/jpeg' : null },
+          arrayBuffer: async () => imageBytes.buffer.slice(
+            imageBytes.byteOffset,
+            imageBytes.byteOffset + imageBytes.byteLength
+          )
+        };
+      }
+      if (target.endsWith('/chat/completions')) {
+        providerPayloads.push(JSON.parse(request.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ choices: [{ message: { content: 'Изображение обработано.' } }] })
+        };
+      }
+      throw new Error('Unexpected URL: ' + target);
+    }
+  });
+
+  await ctx.bot.handleMessage(message('/key valid-key'));
+  await ctx.bot.handleMessage({
+    ...message('', 123456, 7001),
+    text: undefined,
+    caption: 'Что изображено на фото?',
+    photo: [
+      { file_id: 'photo-small', width: 90, height: 90, file_size: 500 },
+      { file_id: 'photo-large', width: 1280, height: 1280, file_size: 2_000 }
+    ]
+  });
+
+  const captionContent = providerPayloads[0].messages.at(-1).content;
+  assert.equal(Array.isArray(captionContent), true);
+  assert.equal(captionContent[0].text, 'Что изображено на фото?');
+  assert.equal(captionContent[1].image_url.url, 'data:image/jpeg;base64,' + imageBytes.toString('base64'));
+  assert.equal(ctx.bot.store.getUser(123456).chats[0].messages.at(-1).attachments[0].fileId, 'photo-large');
+
+  await ctx.bot.handleMessage({
+    ...message('', 123456, 7002),
+    text: undefined,
+    photo: [{ file_id: 'photo-only', width: 640, height: 640, file_size: 1_000 }]
+  });
+
+  const imageOnlyContent = providerPayloads[1].messages.at(-1).content;
+  assert.equal(imageOnlyContent[0].text, 'Проанализируй прикреплённое изображение.');
+  assert.equal(imageOnlyContent[1].image_url.url, 'data:image/jpeg;base64,' + imageBytes.toString('base64'));
+});
+
 test('API endpoint must be HTTPS and cannot contain credentials or query parameters', () => {
   assert.equal(normalizeApiBase('https://api.example/v1/'), 'https://api.example/v1');
   assert.equal(normalizeApiBase('http://api.example/v1'), null);
