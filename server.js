@@ -744,9 +744,29 @@ async function handleWebSearch(req, res, bot = botChat, dependencies = {}) {
     return json(res, 400, { ok: false, error: 'Поисковый запрос должен содержать от 2 до 500 символов.' });
   }
 
+  const endpointValue = String(
+    dependencies.endpoint !== undefined ? dependencies.endpoint : process.env.WEB_SEARCH_API_URL || ''
+  ).trim();
+  let endpoint;
+  try {
+    endpoint = new URL(endpointValue);
+    const host = endpoint.hostname.toLowerCase();
+    const ipLiteral = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.startsWith('[');
+    if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password ||
+        endpoint.search || endpoint.hash || host === 'localhost' ||
+        host.endsWith('.localhost') || host.endsWith('.local') || ipLiteral) {
+      throw new Error('Invalid search endpoint.');
+    }
+  } catch {
+    return json(res, 503, {
+      ok: false,
+      error: 'Поиск ещё не настроен на сервере. Администратору нужно указать WEB_SEARCH_API_URL.'
+    });
+  }
+
   const fetchImpl = typeof dependencies.fetchImpl === 'function' ? dependencies.fetchImpl : fetch;
   const apiKey = String(
-    dependencies.apiKey !== undefined ? dependencies.apiKey : process.env.TAVILY_API_KEY || ''
+    dependencies.apiKey !== undefined ? dependencies.apiKey : process.env.WEB_SEARCH_API_KEY || ''
   ).trim();
   const headers = { 'content-type': 'application/json', accept: 'application/json' };
   if (apiKey) headers.authorization = 'Bearer ' + apiKey;
@@ -754,17 +774,10 @@ async function handleWebSearch(req, res, bot = botChat, dependencies = {}) {
   let response;
   let result;
   try {
-    response = await fetchImpl('https://api.tavily.com/search', {
+    response = await fetchImpl(endpoint.toString(), {
       method: 'POST',
       headers,
-      body: JSON.stringify({
-        query,
-        search_depth: 'basic',
-        topic: 'general',
-        max_results: 5,
-        include_answer: false,
-        include_raw_content: false
-      }),
+      body: JSON.stringify({ query, max_results: 5 }),
       signal: AbortSignal.timeout(20_000)
     });
     result = await response.json().catch(() => ({}));
@@ -779,33 +792,35 @@ async function handleWebSearch(req, res, bot = botChat, dependencies = {}) {
   }
 
   if (!response.ok) {
-    if (response.status === 429 || response.status === 432 || response.status === 433) {
+    if (response.status === 429) {
       return json(res, 429, { ok: false, error: 'Поисковый сервис временно ограничил запросы. Попробуйте позже.' });
     }
     if (response.status === 401 || response.status === 403) {
       return json(res, 503, {
         ok: false,
-        error: 'Поисковый сервис не принял ключ. Проверьте TAVILY_API_KEY в настройках Render.'
+        error: 'Поисковый сервис не принял ключ. Проверьте WEB_SEARCH_API_KEY в настройках Render.'
       });
     }
     return json(res, 502, { ok: false, error: 'Поисковый сервис вернул ошибку. Повторите попытку позже.' });
   }
 
-  const results = (Array.isArray(result && result.results) ? result.results : [])
-    .slice(0, 5)
+
+  const sourceResults = Array.isArray(result && result.results) ? result.results
+    : (Array.isArray(result && result.data) ? result.data : []);
+  const results = sourceResults.slice(0, 5)
     .map((item) => {
       if (!item || typeof item !== 'object') return null;
       let url = '';
       try {
-        const parsed = new URL(String(item.url || ''));
+        const parsed = new URL(String(item.url || item.link || ''));
         if (parsed.protocol !== 'https:') return null;
         url = parsed.toString();
       } catch {
         return null;
       }
-      const title = String(item.title || 'Источник').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
-      const content = String(item.content || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 1_600);
-      const publishedDate = String(item.published_date || '').slice(0, 40);
+      const title = String(item.title || item.name || 'Источник').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 200);
+      const content = String(item.content || item.snippet || item.description || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 1_600);
+      const publishedDate = String(item.published_date || item.publishedAt || item.date || '').slice(0, 40);
       return { title, url, content, publishedDate };
     })
     .filter(Boolean);
