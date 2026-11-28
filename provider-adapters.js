@@ -192,9 +192,6 @@
       body.reasoning_effort = options.reasoningEffort;
     }
     if (Array.isArray(options && options.tools) && options.tools.length) body.tools = options.tools;
-    if (Number.isInteger(Number(options && options.maxToolCalls)) && Number(options.maxToolCalls) > 0) {
-      body.max_tool_calls = Math.min(20, Number(options.maxToolCalls));
-    }
     return { url: apiUrl(base, profile.chatPath, '/chat/completions'), headers, body, protocol };
   }
 
