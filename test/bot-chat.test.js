@@ -87,6 +87,8 @@ function makeBot(options = {}) {
     encryptionKey: 'ab'.repeat(32),
     dataDir: dir,
     fetchImpl,
+    webSearchApiUrl: options.webSearchApiUrl,
+    webSearchApiKey: options.webSearchApiKey,
     telegramApiCall: options.telegramApiCall,
     proBillingEnabled: options.proBillingEnabled,
     proPlanPrices: options.proPlanPrices,
@@ -1451,15 +1453,15 @@ test('Telegram settings callbacks cannot be used from another user identity', as
   assert.equal(ctx.editedMessages.length, 0);
 });
 
-test('per-user system prompt, token limit, temperature, and OpenRouter web search reach the model request', async () => {
+test('per-user settings and provider-independent web search tool reach a non-OpenRouter model', async () => {
   const ctx = makeBot();
   const entitled = ctx.bot.store.getUser(123456);
   entitled.pro = { expiresAt: Date.now() + 60 * 60_000, payments: [{ id: 'test' }], promoRedemptions: [] };
   ctx.bot.store.save();
   const userId = 123456;
-  await ctx.bot.setApiKey(userId, 'valid-key', 'https://openrouter.ai/api/v1');
+  await ctx.bot.setApiKey(userId, 'valid-key', 'https://api.deepseek.com/v1');
   ctx.bot.applySyncState(userId, {
-    apiBaseUrl: 'https://openrouter.ai/api/v1',
+    apiBaseUrl: 'https://api.deepseek.com/v1',
     settings: {
       systemPrompt: 'Use the custom test instruction.',
       maxTokens: 333,
@@ -1475,10 +1477,122 @@ test('per-user system prompt, token limit, temperature, and OpenRouter web searc
   assert.equal(request.temperature, 0.4);
   assert.equal(request.reasoning_effort, 'high');
   assert.match(request.messages[0].content, /Use the custom test instruction/);
-  assert.deepEqual(request.tools, [{ type: 'openrouter:web_search', parameters: { max_uses: 3, max_results: 5 } }]);
+  assert.deepEqual(request.tools, [{
+    type: 'function',
+    function: {
+      name: 'web_search',
+      description: 'Search the public web for current facts, documentation, news, prices and other recent information. Return source URLs and excerpts.',
+      parameters: {
+        type: 'object',
+        properties: { query: { type: 'string', description: 'A precise search query, maximum 500 characters.' } },
+        required: ['query']
+      }
+    }
+  }]);
   assert.equal(request.max_tool_calls, 5);
 });
 
+
+test('Telegram bot executes web search through the configured backend with a non-OpenRouter provider', async () => {
+  const modelRequests = [];
+  const searchRequests = [];
+  let modelRound = 0;
+  const ctx = makeBot({
+    webSearchApiUrl: 'https://search.example/v1/search',
+    webSearchApiKey: 'server-search-key',
+    fetchImpl: async (url, request) => {
+      if (String(url) === 'https://search.example/v1/search') {
+        searchRequests.push({
+          headers: request.headers,
+          body: JSON.parse(request.body)
+        });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            results: [{
+              title: 'Fresh result',
+              url: 'https://source.example/current-fact',
+              content: 'The current verified value is 42.',
+              publishedAt: '2026-11-29'
+            }]
+          })
+        };
+      }
+
+      if (String(url) === 'https://api.deepseek.com/v1/chat/completions') {
+        const payload = JSON.parse(request.body);
+        modelRequests.push(payload);
+        if (modelRound++ === 0) {
+          assert.ok(payload.tools.some((tool) =>
+            tool.type === 'function' && tool.function && tool.function.name === 'web_search'));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              choices: [{
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [{
+                    id: 'call_search_1',
+                    type: 'function',
+                    function: {
+                      name: 'web_search',
+                      arguments: JSON.stringify({ query: 'current verified value' })
+                    }
+                  }]
+                },
+                finish_reason: 'tool_calls'
+              }]
+            })
+          };
+        }
+
+        const toolResult = payload.messages.find((item) =>
+          item.role === 'tool' && item.tool_call_id === 'call_search_1');
+        assert.ok(toolResult);
+        assert.match(toolResult.content, /https:\/\/source\.example\/current-fact/);
+        assert.match(toolResult.content, /current verified value is 42/);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { role: 'assistant', content: 'Поиск завершён: найден актуальный источник.' } }]
+          })
+        };
+      }
+      throw new Error('Unexpected URL: ' + String(url));
+    }
+  });
+
+  const userId = 781001;
+  const user = ctx.bot.store.getUser(userId);
+  user.pro = { expiresAt: Date.now() + 60 * 60_000, payments: [{ id: 'test' }], promoRedemptions: [] };
+  user.settings = { internetSearch: true };
+  await ctx.bot.setApiKey(userId, 'provider-key', 'https://api.deepseek.com/v1');
+  const updated = ctx.bot.store.getUser(userId);
+  updated.pro = user.pro;
+  updated.settings = { ...updated.settings, internetSearch: true };
+  updated.model = 'deepseek-chat';
+  updated.modelExplicit = true;
+  const active = updated.chats[0];
+  if (active) active.model = 'deepseek-chat';
+  ctx.bot.store.save();
+
+  await ctx.bot.handleMessage(message('Проверь актуальную информацию', userId, 10021));
+
+  assert.equal(modelRequests.length, 2);
+  assert.equal(searchRequests.length, 1);
+  assert.equal(searchRequests[0].headers.authorization, 'Bearer server-search-key');
+  assert.deepEqual(searchRequests[0].body, {
+    query: 'current verified value',
+    max_results: 5
+  });
+  const stored = ctx.bot.store.getUser(userId);
+  assert.equal(stored.chats[0].messages.at(-1).role, 'assistant');
+  assert.equal(stored.chats[0].messages.at(-1).content, 'Поиск завершён: найден актуальный источник.');
+});
 
 test('model selector opens a rich catalogue and selects a model into the active settings', async () => {
   const ctx = makeBot({
