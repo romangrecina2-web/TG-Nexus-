@@ -200,81 +200,12 @@
   }
 
   async function executeWebSearchTool(query) {
-    const normalized = String(query || '').trim();
-    if (normalized.length < 2 || normalized.length > 500) {
-      throw new Error('Поисковый запрос должен содержать от 2 до 500 символов.');
-    }
-
-    const endpointValue = String(options.webSearchApiUrl || process.env.WEB_SEARCH_API_URL || '').trim();
-    let endpoint;
-    try {
-      endpoint = new URL(endpointValue);
-      const host = endpoint.hostname.toLowerCase();
-      const ipLiteral = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.startsWith('[');
-      if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password ||
-          endpoint.search || endpoint.hash || host === 'localhost' ||
-          host.endsWith('.localhost') || host.endsWith('.local') || ipLiteral) {
-        throw new Error('Invalid search endpoint.');
-      }
-    } catch {
-      throw new Error('Поиск ещё не настроен на сервере. Администратору нужно указать WEB_SEARCH_API_URL.');
-    }
-
-    const apiKey = String(options.webSearchApiKey || process.env.WEB_SEARCH_API_KEY || '').trim();
-    const headers = { 'content-type': 'application/json', accept: 'application/json' };
-    if (apiKey) headers.authorization = 'Bearer ' + apiKey;
-
-    let response;
-    let payload;
-    try {
-      response = await fetchImpl(endpoint.toString(), {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ query: normalized, max_results: 5 }),
-        signal: AbortSignal.timeout(20_000)
-      });
-      payload = await response.json().catch(() => ({}));
-    } catch (error) {
-      const timedOut = error && (error.name === 'TimeoutError' || error.name === 'AbortError');
-      throw new Error(timedOut
-        ? 'Поисковый сервис не ответил вовремя.'
-        : 'Не удалось связаться с поисковым сервисом.');
-    }
-
-    if (!response.ok) {
-      if (response.status === 429 || response.status === 432 || response.status === 433) {
-        throw new Error('Поисковый сервис временно ограничил запросы. Попробуйте позже.');
-      }
-      if (response.status === 401 || response.status === 403) {
-        throw new Error('Поисковый сервис не принял ключ. Проверьте WEB_SEARCH_API_KEY в Render.');
-      }
-      throw new Error('Поисковый сервис вернул ошибку HTTP ' + response.status + '.');
-    }
-
-    const sourceResults = Array.isArray(payload && payload.results) ? payload.results
-      : (Array.isArray(payload && payload.data) ? payload.data : []);
-    const results = sourceResults.slice(0, 5)
-      .map((item, index) => {
-        if (!item || typeof item !== 'object') return '';
-        let url = '';
-        try {
-          const parsed = new URL(String(item.url || item.link || ''));
-          if (parsed.protocol !== 'https:') return '';
-          url = parsed.toString();
-        } catch {
-          return '';
-        }
-        const title = String(item.title || item.name || 'Источник').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 180);
-        const content = String(item.content || item.snippet || item.description || '').replace(/[\r\n\t]+/g, ' ').trim().slice(0, 1_100);
-        const date = String(item.published_date || item.publishedAt || item.date || '').slice(0, 40);
-        return (index + 1) + '. ' + title + '\nURL: ' + url +
-          (date ? '\nДата: ' + date : '') + (content ? '\n' + content : '');
-      })
-      .filter(Boolean);
-
-    return results.length
-      ? ('Веб-поиск по запросу: ' + normalized + '\n\n' + results.join('\n\n')).slice(0, 6_000)
-      : 'Поиск выполнен, но релевантных результатов не найдено.';
+    const results = await WEB_SEARCH.searchWeb(query, {
+      endpoint: options.webSearchApiUrl,
+      apiKey: options.webSearchApiKey,
+      fetchImpl
+    });
+    return WEB_SEARCH.formatSearchResults(query, results);
   }
 
   async function requestAssistant(user, chat) {
