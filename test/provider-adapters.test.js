@@ -208,6 +208,42 @@ test('Anthropic supports local function tools and maps streamed tool_use blocks 
   assert.match(streamText, /data: \[DONE\]/);
 });
 
+test('Anthropic maps assistant tool calls and groups consecutive tool results into one user message', () => {
+  const converted = adapters.toAnthropicMessages([
+    { role: 'system', content: 'Use available tools.' },
+    { role: 'user', content: 'Run two independent checks.' },
+    {
+      role: 'assistant',
+      content: null,
+      tool_calls: [
+        { id: 'call_1', type: 'function', function: { name: 'web_search', arguments: '{"query":"one"}' } },
+        { id: 'call_2', type: 'function', function: { name: 'sandbox_run_javascript', arguments: '{"code":"1+1"}' } }
+      ]
+    },
+    { role: 'tool', tool_call_id: 'call_1', content: 'Search result.' },
+    { role: 'tool', tool_call_id: 'call_2', content: '{"status":"ok"}' }
+  ]);
+
+  assert.equal(converted.system, 'Use available tools.');
+  assert.deepEqual(converted.messages, [
+    { role: 'user', content: 'Run two independent checks.' },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'tool_use', id: 'call_1', name: 'web_search', input: { query: 'one' } },
+        { type: 'tool_use', id: 'call_2', name: 'sandbox_run_javascript', input: { code: '1+1' } }
+      ]
+    },
+    {
+      role: 'user',
+      content: [
+        { type: 'tool_result', tool_use_id: 'call_1', content: 'Search result.' },
+        { type: 'tool_result', tool_use_id: 'call_2', content: '{"status":"ok"}' }
+      ]
+    }
+  ]);
+});
+
 test('Anthropic browser mode adds the provider direct-browser opt-in header', () => {
   const profile = catalog.find((item) => item.id === 'anthropic');
   const browserHeaders = adapters.authHeaders(profile, 'anthropic-test-key', true);
