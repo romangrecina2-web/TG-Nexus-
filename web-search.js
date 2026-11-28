@@ -39,10 +39,11 @@ function normalizeText(value, maxLength = 1_600) {
 
 function getAttribute(attributes, name) {
   const escaped = name.replace(/[.*+?^{}()|[\]\\]/g, '\\$&');
-  const match = String(attributes || '').match(new RegExp('(?:^|\\s)' + escaped + '\\s*=\\s*(?:"([^"]*)"|\\'([^\\']*)\\'|([^\\s>]+))', 'i'));
+  const pattern = "(?:^|\\s)" + escaped +
+    "\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))";
+  const match = String(attributes || '').match(new RegExp(pattern, 'i'));
   return match ? (match[1] || match[2] || match[3] || '') : '';
 }
-
 function safeHttpsUrl(rawValue) {
   try {
     let url = new URL(String(rawValue || '').trim(), 'https://html.duckduckgo.com/');
