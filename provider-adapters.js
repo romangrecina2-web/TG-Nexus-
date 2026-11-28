@@ -165,7 +165,7 @@
       if (anthropicTools.length) body.tools = anthropicTools;
       if (options && options.toolChoice) {
         const choice = options.toolChoice;
-        if (choice === 'auto' || choice === 'any' || choice === 'none') body.tool_choice = { type: choice };
+        if (choice === 'auto' || choice === 'any') body.tool_choice = { type: choice };
         else if (choice && typeof choice === 'object' && choice.type === 'function' &&
                  choice.function && typeof choice.function.name === 'string') {
           body.tool_choice = { type: 'tool', name: choice.function.name };
