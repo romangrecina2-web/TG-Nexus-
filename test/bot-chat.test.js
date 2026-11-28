@@ -189,7 +189,7 @@ test('Telegram photos with captions and without captions reach the provider as i
   assert.equal(Array.isArray(captionContent), true);
   assert.equal(captionContent[0].text, 'Что изображено на фото?');
   assert.equal(captionContent[1].image_url.url, 'data:image/jpeg;base64,' + imageBytes.toString('base64'));
-  assert.equal(ctx.bot.store.getUser(123456).chats[0].messages.at(-1).attachments[0].fileId, 'photo-large');
+  assert.equal(ctx.bot.store.getUser(123456).chats[0].messages.at(-2).attachments[0].fileId, 'photo-large');
 
   await ctx.bot.handleMessage({
     ...message('', 123456, 7002),
