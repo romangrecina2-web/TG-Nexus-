@@ -138,7 +138,7 @@ $('#cUrl').addEventListener('change',function(){
     S.cfg.providers.push(added);S.cfg.activeProviderId=added.id;
     ACTIVE_KEY=providerKeyMemory[next]||'';keyInputTouched=false;keyStorageStatus=ACTIVE_KEY?'session':'loading';$('#cKey').value='';
   }
-  S.cfg.url=next;if(host(S.cfg.url).indexOf('openrouter.ai')<0)S.cfg.internet=false;
+  S.cfg.url=next;
   save();fillSet();keyRestorePromise=restoreSavedApiKey().then(function(restored){if(restored)queueRemoteSync(true,false);return restored});
 });
 $('#cKey').addEventListener('input',function(){keyInputTouched=true;ACTIVE_KEY=this.value.trim();keyStorageStatus=ACTIVE_KEY?'session':'empty';updateKeyStorageUi()});
@@ -168,10 +168,9 @@ $('#cReasoning').addEventListener('change',function(){if(!hasProPlan()){this.val
 $('#cInternet').addEventListener('change',function(){
   if(!hasProPlan()){this.checked=false;S.cfg.internet=false;toast('Поиск в интернете доступен в TG Nexus PRO.');return}
   if(this.checked){
-    if(host(S.cfg.url).indexOf('openrouter.ai')<0){this.checked=false;toast('Поиск в интернете сейчас поддерживается только через OpenRouter.');return}
-    if(!confirm('Разрешить модели искать информацию в интернете через OpenRouter? Поиск может повлечь дополнительную плату, а запросы будут передаваться поисковому провайдеру.')){this.checked=false;return}
+    if(!confirm('Разрешить ИИ выполнять веб-поиск через общий шлюз TG Nexus? Поисковые запросы будут передаваться внешнему поисковому сервису, а в ответ могут добавляться найденные источники.')){this.checked=false;return}
   }
-  S.cfg.internet=this.checked;save();toast(this.checked?'Интернет-поиск разрешён':'Интернет-поиск отключён');
+  S.cfg.internet=this.checked;save();toast(this.checked?'Интернет-поиск разрешён для всех поддерживаемых API':'Интернет-поиск отключён');
 });
 $('#cSandbox').addEventListener('change',function(){
   if(!hasProPlan()){this.checked=false;S.cfg.sandbox=false;S.cfg.sandboxInternet=false;toast('JavaScript-песочница доступна в TG Nexus PRO.');return}
