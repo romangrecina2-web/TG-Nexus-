@@ -662,3 +662,45 @@ test('OpenRouter model catalog requests pass validated search and sort options',
   }).url);
   assert.equal(invalid.searchParams.has('sort'), false);
 });
+
+test('Chat Completions never sends the Responses-only max_tool_calls field to catalog providers', () => {
+  const profiles = catalog.filter((profile) =>
+    profile.protocol === 'openai' && profile.id !== 'openai'
+  );
+  const tools = [{
+    type: 'function',
+    function: {
+      name: 'web_search',
+      description: 'Search the web.',
+      parameters: {
+        type: 'object',
+        properties: { query: { type: 'string' } },
+        required: ['query']
+      }
+    }
+  }];
+
+  for (const profile of profiles) {
+    const request = adapters.buildModelRequest(profile, {
+      apiKey: 'provider-test-key',
+      model: 'provider-test-model',
+      messages: [{ role: 'user', content: 'Search for a current fact.' }],
+      tools,
+      maxToolCalls: 5,
+      stream: false
+    }, false);
+
+    assert.equal(request.protocol, 'openai', profile.id);
+    assert.deepEqual(request.body.tools, tools, profile.id);
+    assert.equal(Object.hasOwn(request.body, 'max_tool_calls'), false, profile.id);
+
+    if (profile.id === 'gemini') {
+      assert.equal(request.url,
+        'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+      assert.equal(request.headers.Authorization, 'Bearer provider-test-key');
+    }
+  }
+
+  assert.ok(profiles.some((profile) => profile.id === 'gemini'),
+    'The provider-independent test must include Gemini.');
+});
