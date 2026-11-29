@@ -806,6 +806,26 @@
     if (profile && profile.modelsEndpoint === false) {
       throw new Error('This provider does not expose a compatible model-list endpoint. Enter a model ID manually.');
     }
+
+    // Gemini AI Studio keys can be AQ authorization keys. The native
+    // Generative Language models endpoint accepts these via x-goog-api-key;
+    // keep the OpenAI-compatible Bearer route for actual chat completions.
+    if (profile && profile.id === 'gemini') {
+      const configured = new URL(base);
+      if (configured.hostname.toLowerCase() !== 'generativelanguage.googleapis.com') {
+        throw new Error('Gemini provider endpoint must use generativelanguage.googleapis.com.');
+      }
+      const url = new URL('/v1beta/models', configured.origin);
+      url.searchParams.set('pageSize', '100');
+      return {
+        url: url.toString(),
+        headers: {
+          Accept: 'application/json',
+          'x-goog-api-key': String(apiKey || '')
+        }
+      };
+    }
+
     const suffix = profile && profile.modelsPath
       ? profile.modelsPath
       : (profile && profile.protocol === 'anthropic' ? '/models?limit=100' : '/models');
@@ -829,6 +849,9 @@
     for (const raw of source) {
       const rawId = typeof raw === 'string' ? raw : raw && (raw.id || raw.name || raw.model);
       if (typeof rawId !== 'string' || !rawId.trim()) continue;
+      if (profile && profile.id === 'gemini' && raw && typeof raw === 'object' &&
+          Array.isArray(raw.supportedGenerationMethods) &&
+          !raw.supportedGenerationMethods.includes('generateContent')) continue;
       const id = profile && profile.id === 'gemini'
         ? rawId.trim().replace(/^models\//, '')
         : rawId.trim();
