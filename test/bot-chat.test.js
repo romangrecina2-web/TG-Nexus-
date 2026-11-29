@@ -1292,6 +1292,35 @@ test('invalid provider key is removed from the user record after catalog authent
     block.type === 'heading' && block.text === 'Не удалось проверить ключ'));
 });
 
+test('model catalogue keeps a saved key when the models endpoint is temporarily unavailable', async () => {
+  const ctx = makeBot({
+    fetchImpl: async () => ({
+      ok: false,
+      status: 503,
+      json: async () => ({ error: { message: 'upstream temporarily unavailable' } })
+    })
+  });
+  const userId = 777134;
+  await ctx.bot.handleCallbackQuery(callbackQuery('tn:model', userId, 895));
+  await ctx.bot.handleCallbackQuery(callbackQuery('mc:key', userId, 895));
+  const prompt = ctx.sent.at(-1);
+  const reply = message('valid-provider-key', userId, 896);
+  reply.reply_to_message = { message_id: prompt.message_id };
+
+  await ctx.bot.handleMessage(reply);
+
+  const stored = ctx.bot.store.getUser(userId);
+  assert.equal(stored.apiKey, 'valid-provider-key');
+  assert.equal(stored.pendingModelCatalogSearch, undefined);
+  assert.equal(stored.modelCatalogState.manualOnly, true);
+  assert.ok(ctx.actions.some((item) => item.type === 'delete' && item.messageId === 896));
+  const fallback = ctx.editedRichMessages.at(-1).richMessage;
+  assert.ok(fallback.blocks.some((block) => block.type === 'heading' && block.text === 'Ключ сохранён'));
+  assert.ok(fallback.blocks.some((block) => block.type === 'buttons' &&
+    block.buttons.some((button) => button.callback_data === 'mc:manual')));
+  assert.ok(fallback.blocks.some((block) => block.type === 'paragraph' && //test/.test(block.text)));
+});
+
 test('model catalogue refuses to store a key when Telegram cannot delete its message', async () => {
   const ctx = makeBot({ deleteTelegramMessageError: true });
   const userId = 777125;
