@@ -694,7 +694,7 @@ async function handleSync(req, res, bot = botChat) {
 }
 
 async function handleWebSearch(req, res, bot = botChat, dependencies = {}) {
-  if (!/^application\\/json(?:\\s*;|$)/i.test(req.headers['content-type'] || '')) {
+  if (!String(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) {
     return json(res, 415, { ok: false, error: 'Ожидается Content-Type: application/json.' });
   }
 
