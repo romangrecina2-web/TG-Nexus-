@@ -1594,6 +1594,90 @@ test('Telegram bot executes web search through the configured backend with a non
   assert.equal(stored.chats[0].messages.at(-1).content, 'Поиск завершён: найден актуальный источник.');
 });
 
+ 
+test('Telegram bot uses built-in web search when no search API endpoint is configured', async () => {
+  const modelRequests = [];
+  const searchRequests = [];
+  let modelRound = 0;
+  const html = '<div class="result"><a class="result__a" href="https://source.example/current-date">Current date</a>' +
+    '<a class="result__snippet">Verified current date source.</a></div>';
+  const ctx = makeBot({
+    fetchImpl: async (url, request) => {
+      if (String(url) === 'https://html.duckduckgo.com/html/') {
+        searchRequests.push({ url, method: request.method, body: request.body });
+        return { ok: true, status: 200, text: async () => html };
+      }
+
+      if (String(url) === 'https://api.deepseek.com/v1/chat/completions') {
+        const payload = JSON.parse(request.body);
+        modelRequests.push(payload);
+        if (modelRound++ === 0) {
+          assert.ok(payload.tools.some((tool) =>
+            tool.type === 'function' && tool.function && tool.function.name === 'web_search'));
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              choices: [{
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [{
+                    id: 'call_builtin_search',
+                    type: 'function',
+                    function: {
+                      name: 'web_search',
+                      arguments: JSON.stringify({ query: 'current date today' })
+                    }
+                  }]
+                },
+                finish_reason: 'tool_calls'
+              }]
+            })
+          };
+        }
+
+        const toolResult = payload.messages.find((item) =>
+          item.role === 'tool' && item.tool_call_id === 'call_builtin_search');
+        assert.ok(toolResult);
+        assert.match(toolResult.content, /https:\/\/source\.example\/current-date/);
+        assert.match(toolResult.content, /Verified current date source/);
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{ message: { role: 'assistant', content: 'Дата проверена по источнику.' } }]
+          })
+        };
+      }
+      throw new Error('Unexpected URL: ' + String(url));
+    }
+  });
+
+  const userId = 781002;
+  const user = ctx.bot.store.getUser(userId);
+  user.pro = { expiresAt: Date.now() + 60 * 60_000, payments: [{ id: 'test' }], promoRedemptions: [] };
+  user.settings = { internetSearch: true };
+  await ctx.bot.setApiKey(userId, 'provider-key', 'https://api.deepseek.com/v1');
+  const updated = ctx.bot.store.getUser(userId);
+  updated.pro = user.pro;
+  updated.settings = { ...updated.settings, internetSearch: true };
+  updated.model = 'deepseek-chat';
+  updated.modelExplicit = true;
+  if (updated.chats[0]) updated.chats[0].model = 'deepseek-chat';
+  ctx.bot.store.save();
+
+  await ctx.bot.handleMessage(message('Проверь сегодняшнюю дату', userId, 10022));
+
+  assert.equal(modelRequests.length, 2);
+  assert.equal(searchRequests.length, 1);
+  assert.equal(searchRequests[0].url, 'https://html.duckduckgo.com/html/');
+  assert.equal(searchRequests[0].method, 'POST');
+  assert.match(searchRequests[0].body, /q=current\+date\+today/);
+  const stored = ctx.bot.store.getUser(userId);
+  assert.equal(stored.chats[0].messages.at(-1).content, 'Дата проверена по источнику.');
+});
+
 test('model selector opens a rich catalogue and selects a model into the active settings', async () => {
   const ctx = makeBot({
     fetchImpl: async (url) => ({
