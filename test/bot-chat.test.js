@@ -1318,7 +1318,7 @@ test('model catalogue keeps a saved key when the models endpoint is temporarily 
   assert.ok(fallback.blocks.some((block) => block.type === 'heading' && block.text === 'Ключ сохранён'));
   assert.ok(fallback.blocks.some((block) => block.type === 'buttons' &&
     block.buttons.some((button) => button.callback_data === 'mc:manual')));
-  assert.ok(fallback.blocks.some((block) => block.type === 'paragraph' && //test/.test(block.text)));
+  assert.ok(fallback.blocks.some((block) => block.type === 'paragraph' && block.text.includes('/test')));
 });
 
 test('model catalogue refuses to store a key when Telegram cannot delete its message', async () => {
