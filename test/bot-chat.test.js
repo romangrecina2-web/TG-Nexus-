@@ -1483,6 +1483,24 @@ test('AQ Google AI Studio keys are recognized and accepted only for Gemini', asy
   assert.match(ctx.sent.at(-1).text, /Ключ сохранён для провайдера Google Gemini/i);
 });
 
+test('/test sends AQ Gemini keys through x-goog-api-key instead of Bearer', async () => {
+  const ctx = makeBot({ answer: 'GEMINI_TEST_OK' });
+  const googleKey = 'AQ.' + 'e'.repeat(48);
+
+  await ctx.bot.handleMessage(message('/provider gemini'));
+  await ctx.bot.handleMessage(message('/key ' + googleKey));
+  await ctx.bot.handleMessage(message('/model gemini-3.8-flash'));
+  await ctx.bot.handleMessage(message('/test'));
+
+  const request = ctx.providerCalls.find((call) =>
+    String(call.url) === 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+  assert.ok(request);
+  assert.equal(request.request.headers['x-goog-api-key'], googleKey);
+  assert.equal(request.request.headers.Authorization, undefined);
+  assert.match(ctx.sent.at(-1).text, /Подключение работает/);
+  assert.match(ctx.sent.at(-1).text, /GEMINI_TEST_OK/);
+});
+
 test('model catalogue key prompt names the selected provider and endpoint', async () => {
   const ctx = makeBot();
   await ctx.bot.handleMessage(message('/provider openrouter'));
