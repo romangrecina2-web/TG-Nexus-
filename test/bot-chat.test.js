@@ -1449,6 +1449,73 @@ test('provider settings card pages through the catalog and changes endpoint', as
     block.type === 'paragraph' && /Провайдер: Groq/.test(block.text)));
 });
 
+
+test('/key refuses a recognizable key from a different provider without storing or exposing it', async () => {
+  const ctx = makeBot();
+  const key = 'sk-or-v1-' + 'a'.repeat(48);
+  await ctx.bot.handleMessage(message('/provider openai'));
+  await ctx.bot.handleMessage(message('/key ' + key));
+
+  assert.equal(ctx.bot.store.getUser(123456).apiKey, '');
+  assert.match(ctx.sent.at(-1).text, /похож на ключ OpenRouter/i);
+  assert.match(ctx.sent.at(-1).text, //provider openrouter/);
+  assert.equal(ctx.sent.at(-1).text.includes(key), false);
+
+  await ctx.bot.handleMessage(message('/provider openrouter'));
+  await ctx.bot.handleMessage(message('/key ' + key));
+  assert.equal(ctx.bot.store.getUser(123456).apiKey, key);
+  assert.match(ctx.sent.at(-1).text, /Ключ сохранён для провайдера OpenRouter/);
+});
+
+test('AQ Google AI Studio keys are recognized and accepted only for Gemini', async () => {
+  const ctx = makeBot();
+  const googleKey = 'AQ.' + 'b'.repeat(48);
+
+  await ctx.bot.handleMessage(message('/provider openrouter'));
+  await ctx.bot.handleMessage(message('/key ' + googleKey));
+  assert.equal(ctx.bot.store.getUser(123456).apiKey, '');
+  assert.match(ctx.sent.at(-1).text, /ключ Gemini/i);
+  assert.equal(ctx.sent.at(-1).text.includes(googleKey), false);
+
+  await ctx.bot.handleMessage(message('/provider gemini'));
+  await ctx.bot.handleMessage(message('/key ' + googleKey));
+  assert.equal(ctx.bot.store.getUser(123456).apiKey, googleKey);
+  assert.match(ctx.sent.at(-1).text, /Ключ сохранён для провайдера Google Gemini/i);
+});
+
+test('model catalogue key prompt names the selected provider and endpoint', async () => {
+  const ctx = makeBot();
+  await ctx.bot.handleMessage(message('/provider openrouter'));
+  await ctx.bot.handleCallbackQuery(callbackQuery('tn:model'));
+  await ctx.bot.handleCallbackQuery(callbackQuery('mc:key'));
+  assert.match(ctx.sent.at(-1).text, /OpenRouter/);
+  assert.match(ctx.sent.at(-1).text, /openrouter\.ai\/api\/v1/);
+  assert.match(ctx.sent.at(-1).text, /проверьте, что ключ выпущен именно этим сервисом/i);
+});
+
+test('model catalogue refuses a key whose detected provider differs from the selected provider', async () => {
+  const ctx = makeBot();
+  const googleKey = 'AQ.' + 'c'.repeat(48);
+
+  await ctx.bot.handleMessage(message('/provider openrouter'));
+  await ctx.bot.handleCallbackQuery(callbackQuery('tn:model'));
+  await ctx.bot.handleCallbackQuery(callbackQuery('mc:key'));
+  const prompt = ctx.sent.at(-1);
+  const reply = message(googleKey, 123456, 6001);
+  reply.reply_to_message = { message_id: prompt.message_id };
+  const callsBefore = ctx.providerCalls.length;
+
+  await ctx.bot.handleMessage(reply);
+
+  assert.ok(ctx.actions.some((item) => item.type === 'delete' && item.messageId === 6001));
+  assert.equal(ctx.bot.store.getUser(123456).apiKey, '');
+  assert.equal(ctx.providerCalls.length, callsBefore);
+  assert.match(ctx.sent.at(-1).text, /похож на ключ Gemini/i);
+  assert.equal(ctx.sent.at(-1).text.includes(googleKey), false);
+  assert.ok(ctx.editedRichMessages.at(-1).richMessage.blocks.some((block) =>
+    block.type === 'buttons' && block.buttons.some((button) => button.callback_data === 'tn:providers:0')));
+});
+
 test('/test succeeds after manual model selection while /model opens the shared catalogue', async () => {
   const ctx = makeBot({ answer: 'TEST_OK' });
   await ctx.bot.handleMessage(message('/provider groq'));
