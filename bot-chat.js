@@ -2654,6 +2654,17 @@ function getSettingsUrl() {
 
     try {
       const user = store.getUser(message.from.id);
+      const inferredProviderId = identifyApiKeyProviderId(args);
+      const selectedProfile = providerProfile(user, user.apiBaseUrl || apiBaseUrl);
+      if (inferredProviderId && selectedProfile && inferredProviderId !== selectedProfile.id) {
+        const inferredProvider = findProviderById(inferredProviderId);
+        await sendText(message.chat.id,
+          'Ключ по формату похож на ключ ' + (inferredProvider ? inferredProvider.name : inferredProviderId) +
+          ', но сейчас выбран ' + currentProviderName(user) +
+          '. Ключ не сохранён и не отправлен. Переключите провайдера командой /provider ' +
+          inferredProviderId + ', затем повторите /key.');
+        return;
+      }
       const previousKey = user.apiKey;
       user.apiKey = args;
       try {
@@ -4502,10 +4513,23 @@ function looksLikeApiKey(value) {
     /^sk-(?:or-v1-|ant-api\d+-|proj-)?[a-z0-9_-]{12,}$/i,
     /^gsk_[a-z0-9_-]{16,}$/i,
     /^AIza[a-z0-9_-]{20,}$/i,
+    /^AQ\.[a-z0-9_-]{16,}$/i,
     /^xai-[a-z0-9_-]{16,}$/i,
     /^pplx-[a-z0-9_-]{16,}$/i,
     /^voyage-[a-z0-9_-]{16,}$/i
   ].some((pattern) => pattern.test(candidate));
+}
+
+function identifyApiKeyProviderId(value) {
+  const candidate = String(value || '').trim();
+  if (/^sk-or-v1-/i.test(candidate)) return 'openrouter';
+  if (/^(?:AQ\.|AIza)/i.test(candidate)) return 'gemini';
+  if (/^sk-ant-api\d+-/i.test(candidate)) return 'anthropic';
+  if (/^gsk_/i.test(candidate)) return 'groq';
+  if (/^xai-/i.test(candidate)) return 'xai';
+  if (/^pplx-/i.test(candidate)) return 'perplexity';
+  if (/^voyage-/i.test(candidate)) return 'voyage';
+  return '';
 }
 
 function getModelCatalogSession(userId) {
@@ -5061,11 +5085,13 @@ async function openModelCatalog(query, user) {
 
 async function requestModelCatalogSearch(message, user, session, mode = 'search', promptOverride = '') {
   saveModelCatalogState(user, session);
+  const selectedProviderLabel = currentProviderName(user) + ' (' + settingsApiEndpointLabel(user) + ')';
   const promptText = promptOverride || (
     mode === 'manual'
       ? 'Отправьте ID модели одним сообщением. Для отмены используйте /cancel.'
       : mode === 'key'
-        ? 'Отправьте API-ключ выбранного провайдера ответом на это сообщение. Ключ будет удалён после получения. Для отмены используйте /cancel.'
+        ? 'Отправьте API-ключ для выбранного провайдера: ' + selectedProviderLabel +
+          '. Перед отправкой проверьте, что ключ выпущен именно этим сервисом. Сообщение с ключом будет удалено после получения. Для отмены используйте /cancel.'
         : 'Отправьте название или ID модели для поиска. Для отмены используйте /cancel.'
   );
   const prompt = await sendTelegramMessage(message.chat.id, promptText, {
@@ -5171,6 +5197,26 @@ async function handlePendingModelCatalogReply(message, user, text) {
         modelCatalogBlocksHeading('Нужен API-ключ', 1),
         modelCatalogBlocksParagraph('Без ключа провайдер не разрешает загружать каталог. Введите ключ через кнопку ниже.'),
         modelCatalogBlocksButtons([modelCatalogButton('Добавить ключ', 'mc:key', 'primary')]),
+        modelCatalogBlocksButtons([modelCatalogButton('← Назад', 'tn:back')])
+      ]));
+      return true;
+    }
+
+    const inferredProviderId = identifyApiKeyProviderId(apiKey);
+    const selectedProfile = providerProfile(user, user.apiBaseUrl || apiBaseUrl);
+    if (inferredProviderId && selectedProfile && inferredProviderId !== selectedProfile.id) {
+      const inferredProvider = findProviderById(inferredProviderId);
+      await sendText(message.chat.id,
+        'Ключ по формату похож на ключ ' + (inferredProvider ? inferredProvider.name : inferredProviderId) +
+        ', но в настройках выбран ' + currentProviderName(user) +
+        '. Ключ не сохранён и не отправлен. Сначала переключите провайдера в настройках.');
+      await editModelCatalogMessage(session, modelCatalogRich([
+        modelCatalogBlocksHeading('Выбран другой провайдер', 1),
+        modelCatalogBlocksParagraph(
+          'Полученный ключ похож на ключ ' + (inferredProvider ? inferredProvider.name : inferredProviderId) +
+          ', а сейчас выбран ' + currentProviderName(user) + '. Для безопасности ключ не сохранялся.'
+        ),
+        modelCatalogBlocksButtons([modelCatalogButton('🔌 Выбрать провайдера', 'tn:providers:0', 'primary')]),
         modelCatalogBlocksButtons([modelCatalogButton('← Назад', 'tn:back')])
       ]));
       return true;
