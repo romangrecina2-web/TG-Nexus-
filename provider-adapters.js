@@ -38,7 +38,7 @@
   function authHeaders(profile, apiKey, browserMode) {
     const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
     const scheme = String(profile && profile.authType || 'bearer').toLowerCase();
-    if (profile && profile.id === 'gemini' && /^AQ\\./i.test(String(apiKey || ''))) {
+    if (profile && profile.id === 'gemini' && /^AQ\./i.test(String(apiKey || ''))) {
       // Gemini AQ Authentication Keys are accepted through x-goog-api-key,
       // not Authorization: Bearer (which returns ACCESS_TOKEN_TYPE_UNSUPPORTED).
       headers['x-goog-api-key'] = String(apiKey);
