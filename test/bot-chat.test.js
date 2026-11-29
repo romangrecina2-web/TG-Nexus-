@@ -2050,7 +2050,7 @@ test('AQ Google AI Studio keys are not accepted as manual model IDs', async () =
   assert.match(ctx.sent.at(-1).text, /API-ключ, а не ID модели/);
   assert.equal(user.apiKey, '');
   assert.notEqual(user.model, googleKey);
-  assert.equal(user.modelCatalogState.selectedModelId, undefined);
+  assert.equal(user.modelCatalogState.selectedModelId, '');
   assert.equal(ctx.providerCalls.length, beforeCalls);
 });
 
