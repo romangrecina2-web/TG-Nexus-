@@ -274,7 +274,23 @@ test('Gemini model catalogue uses native AQ-key authentication and filters out e
   );
 });
 
-test('OpenAI-compatible Gemini chat requests retain Bearer authentication for AQ keys', () => {
+test('OpenAI-compatible Gemini chat requests keep Bearer auth for legacy AIza keys', () => {
+  const gemini = catalog.find((item) => item.id === 'gemini');
+  const request = adapters.buildModelRequest(gemini, {
+    apiKey: 'AIza.test-google-key',
+    model: 'gemini-3.8-flash',
+    messages: [{ role: 'user', content: 'Reply with OK.' }],
+    stream: false
+  }, false);
+
+  assert.equal(request.url,
+    'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+  assert.equal(request.headers.Authorization, 'Bearer AIza.test-google-key');
+  assert.equal(request.headers['x-goog-api-key'], undefined);
+  assert.equal(request.body.model, 'gemini-3.8-flash');
+});
+
+test('Gemini AQ Authentication Keys use x-goog-api-key for chat and never Bearer', () => {
   const gemini = catalog.find((item) => item.id === 'gemini');
   const request = adapters.buildModelRequest(gemini, {
     apiKey: 'AQ.test-google-key',
@@ -285,8 +301,8 @@ test('OpenAI-compatible Gemini chat requests retain Bearer authentication for AQ
 
   assert.equal(request.url,
     'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
-  assert.equal(request.headers.Authorization, 'Bearer AQ.test-google-key');
-  assert.equal(request.headers['x-goog-api-key'], undefined);
+  assert.equal(request.headers['x-goog-api-key'], 'AQ.test-google-key');
+  assert.equal(request.headers.Authorization, undefined);
   assert.equal(request.body.model, 'gemini-3.8-flash');
 });
 
