@@ -16,7 +16,7 @@ function looksLikeApiKey(value) {
     /^sk-(?:or-v1-|ant-api\d+-|proj-)?[a-z0-9_-]{12,}$/i,
     /^gsk_[a-z0-9_-]{16,}$/i,
     /^AIza[a-z0-9_-]{20,}$/i,
-    /^AQ\\.[a-z0-9_-]{16,}$/i,
+    /^AQ\.[a-z0-9_-]{16,}$/i,
     /^xai-[a-z0-9_-]{16,}$/i,
     /^pplx-[a-z0-9_-]{16,}$/i,
     /^voyage-[a-z0-9_-]{16,}$/i
@@ -26,8 +26,8 @@ function looksLikeApiKey(value) {
 function identifyApiKeyProviderId(value) {
   const candidate = String(value || '').trim();
   if (/^sk-or-v1-/i.test(candidate)) return 'openrouter';
-  if (/^(?:AQ\\.|AIza)/i.test(candidate)) return 'gemini';
-  if (/^sk-ant-api\\d+-/i.test(candidate)) return 'anthropic';
+  if (/^(?:AQ\.|AIza)/i.test(candidate)) return 'gemini';
+  if (/^sk-ant-api\d+-/i.test(candidate)) return 'anthropic';
   if (/^gsk_/i.test(candidate)) return 'groq';
   if (/^xai-/i.test(candidate)) return 'xai';
   if (/^pplx-/i.test(candidate)) return 'perplexity';
