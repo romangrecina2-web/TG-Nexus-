@@ -413,7 +413,9 @@ async function fetchModelCatalogForUser(user, query = '', sort = 'popular') {
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(providerErrorSummary(response.status, extractProviderErrorMessage(payload)));
+    const error = new Error(providerErrorSummary(response.status, extractProviderErrorMessage(payload)));
+    error.status = Number(response.status) || 502;
+    throw error;
   }
   const records = PROVIDER_ADAPTERS.extractModelRecords(profile, payload);
   const models = records.slice(0, 5_000)
