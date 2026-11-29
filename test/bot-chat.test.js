@@ -1458,7 +1458,7 @@ test('/key refuses a recognizable key from a different provider without storing 
 
   assert.equal(ctx.bot.store.getUser(123456).apiKey, '');
   assert.match(ctx.sent.at(-1).text, /похож на ключ OpenRouter/i);
-  assert.match(ctx.sent.at(-1).text, //provider openrouter/);
+  assert.ok(ctx.sent.at(-1).text.includes('/provider openrouter'));
   assert.equal(ctx.sent.at(-1).text.includes(key), false);
 
   await ctx.bot.handleMessage(message('/provider openrouter'));
