@@ -707,7 +707,7 @@ async function handlePendingModelCatalogReply(message, user, text) {
       const status = Number(error && error.status) || 0;
       const reasonText = String(error && error.message || '');
       const authRejected = status === 401 ||
-        /incorrect api key|invalid api key|api key is invalid|unauthenticated/i.test(reasonText);
+        /incorrect api key|invalid api key|api[_ ]key[_ ]invalid|api key is invalid|unauthenticated/i.test(reasonText);
 
       if (authRejected) {
         user.apiKey = previousKey;
