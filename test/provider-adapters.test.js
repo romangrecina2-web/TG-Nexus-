@@ -253,18 +253,41 @@ test('Anthropic browser mode adds the provider direct-browser opt-in header', ()
   assert.equal(serverHeaders['anthropic-dangerous-direct-browser-access'], undefined);
 });
 
-test('model extraction supports common OpenAI-compatible and Gemini model payloads', () => {
-  const openai = catalog.find((item) => item.id === 'openai');
+test('Gemini model catalogue uses native AQ-key authentication and filters out embedding-only models', () => {
   const gemini = catalog.find((item) => item.id === 'gemini');
+  const request = adapters.modelsRequest(gemini, 'AQ.test-google-key', false);
+
+  assert.equal(request.url, 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=100');
+  assert.equal(request.headers['x-goog-api-key'], 'AQ.test-google-key');
+  assert.equal(request.headers.Authorization, undefined);
+  assert.equal(request.headers['Content-Type'], undefined);
 
   assert.deepEqual(
-    adapters.extractModels(openai, { data: [{ id: 'gpt-test' }, { id: 'o-test' }] }),
-    ['gpt-test', 'o-test']
+    adapters.extractModels(gemini, {
+      models: [
+        { name: 'models/gemini-3.8-flash', supportedGenerationMethods: ['generateContent'] },
+        { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] },
+        { name: 'models/gemini-3.8-pro', supportedGenerationMethods: ['generateContent', 'countTokens'] }
+      ]
+    }),
+    ['gemini-3.8-flash', 'gemini-3.8-pro']
   );
-  assert.deepEqual(
-    adapters.extractModels(gemini, { models: [{ name: 'models/gemini-test' }] }),
-    ['gemini-test']
-  );
+});
+
+test('OpenAI-compatible Gemini chat requests retain Bearer authentication for AQ keys', () => {
+  const gemini = catalog.find((item) => item.id === 'gemini');
+  const request = adapters.buildModelRequest(gemini, {
+    apiKey: 'AQ.test-google-key',
+    model: 'gemini-3.8-flash',
+    messages: [{ role: 'user', content: 'Reply with OK.' }],
+    stream: false
+  }, false);
+
+  assert.equal(request.url,
+    'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+  assert.equal(request.headers.Authorization, 'Bearer AQ.test-google-key');
+  assert.equal(request.headers['x-goog-api-key'], undefined);
+  assert.equal(request.body.model, 'gemini-3.8-flash');
 });
 
 test('Perplexity uses the Agent Responses API and its /v1 models endpoint', () => {
