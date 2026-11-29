@@ -4899,7 +4899,9 @@ async function fetchModelCatalogForUser(user, query = '', sort = 'popular') {
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Error(providerErrorSummary(response.status, extractProviderErrorMessage(payload)));
+    const error = new Error(providerErrorSummary(response.status, extractProviderErrorMessage(payload)));
+    error.status = Number(response.status) || 502;
+    throw error;
   }
   const records = PROVIDER_ADAPTERS.extractModelRecords(profile, payload);
   const models = records.slice(0, 5_000)
@@ -5188,14 +5190,45 @@ async function handlePendingModelCatalogReply(message, user, text) {
     try {
       result = await fetchModelCatalogForUser(user, '', session.filters.sort);
     } catch (error) {
-      user.apiKey = previousKey;
-      try { store.save(); } catch {}
-      const reason = sanitizeProviderError(error && error.message || 'ошибка API');
+      const status = Number(error && error.status) || 0;
+      const reasonText = String(error && error.message || '');
+      const authRejected = status === 401 ||
+        /incorrect api key|invalid api key|api[_ ]key[_ ]invalid|api key is invalid|unauthenticated/i.test(reasonText);
+
+      if (authRejected) {
+        user.apiKey = previousKey;
+        try { store.save(); } catch {}
+        const reason = sanitizeProviderError(reasonText || 'Провайдер отклонил API-ключ.');
+        await editModelCatalogMessage(session, modelCatalogRich([
+          modelCatalogBlocksHeading('Не удалось проверить ключ', 1),
+          modelCatalogBlocksParagraph(reason),
+          modelCatalogBlocksParagraph('Провайдер отклонил ключ. Проверьте его и повторите ввод. Сообщение с ключом уже удалено.'),
+          modelCatalogBlocksButtons([modelCatalogButton('Добавить ключ ещё раз', 'mc:key', 'primary')]),
+          modelCatalogBlocksButtons([modelCatalogButton('← Назад', 'tn:back')])
+        ]));
+        return true;
+      }
+
+      // A temporary or unsupported /models endpoint is not proof that the
+      // credential cannot call chat completions. Keep the encrypted key and
+      // let the user choose a model manually, then verify it with /test.
+      session.models = [];
+      session.query = '';
+      session.page = 0;
+      session.selected = null;
+      session.manualOnly = true;
+      saveModelCatalogState(user, session);
+      const statusNote = status ? ' HTTP ' + status + '.' : '';
       await editModelCatalogMessage(session, modelCatalogRich([
-        modelCatalogBlocksHeading('Не удалось проверить ключ', 1),
-        modelCatalogBlocksParagraph(reason),
-        modelCatalogBlocksParagraph('Проверьте ключ и повторите ввод. Сообщение с ключом уже удалено.'),
-        modelCatalogBlocksButtons([modelCatalogButton('Добавить ключ ещё раз', 'mc:key', 'primary')]),
+        modelCatalogBlocksHeading('Ключ сохранён', 1),
+        modelCatalogBlocksParagraph(
+          'Ключ сохранён для ' + currentProviderName(user) +
+          ', но каталог моделей сейчас недоступен.' + statusNote
+        ),
+        modelCatalogBlocksParagraph(
+          'Это не подтверждает ошибку ключа. Введите ID модели вручную, затем выполните /test для проверки реального запроса.'
+        ),
+        modelCatalogBlocksButtons([modelCatalogButton('Ввести ID модели', 'mc:manual', 'primary')]),
         modelCatalogBlocksButtons([modelCatalogButton('← Назад', 'tn:back')])
       ]));
       return true;
