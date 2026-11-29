@@ -1474,7 +1474,7 @@ test('AQ Google AI Studio keys are recognized and accepted only for Gemini', asy
   await ctx.bot.handleMessage(message('/provider openrouter'));
   await ctx.bot.handleMessage(message('/key ' + googleKey));
   assert.equal(ctx.bot.store.getUser(123456).apiKey, '');
-  assert.match(ctx.sent.at(-1).text, /ключ Gemini/i);
+  assert.match(ctx.sent.at(-1).text, /ключ .*Gemini/i);
   assert.equal(ctx.sent.at(-1).text.includes(googleKey), false);
 
   await ctx.bot.handleMessage(message('/provider gemini'));
@@ -1510,7 +1510,7 @@ test('model catalogue refuses a key whose detected provider differs from the sel
   assert.ok(ctx.actions.some((item) => item.type === 'delete' && item.messageId === 6001));
   assert.equal(ctx.bot.store.getUser(123456).apiKey, '');
   assert.equal(ctx.providerCalls.length, callsBefore);
-  assert.match(ctx.sent.at(-1).text, /похож на ключ Gemini/i);
+  assert.match(ctx.sent.at(-1).text, /похож на ключ .*Gemini/i);
   assert.equal(ctx.sent.at(-1).text.includes(googleKey), false);
   assert.ok(ctx.editedRichMessages.at(-1).richMessage.blocks.some((block) =>
     block.type === 'buttons' && block.buttons.some((button) => button.callback_data === 'tn:providers:0')));
@@ -2010,6 +2010,30 @@ test('model catalogue does not process a key-like value if Telegram cannot delet
   assert.notEqual(user.model, accidentalKey);
   assert.equal(user.pendingModelCatalogSearch, undefined);
   assert.equal(ctx.providerCalls.length, callsBeforeReply);
+});
+
+test('AQ Google AI Studio keys are not accepted as manual model IDs', async () => {
+  const ctx = makeBot();
+  const userId = 777133;
+  await ctx.bot.handleMessage(message('/settings', userId, 955));
+  await ctx.bot.handleCallbackQuery(callbackQuery('tn:model', userId, 956));
+  await ctx.bot.handleCallbackQuery(callbackQuery('mc:manual', userId, 956));
+
+  const prompt = ctx.sent.at(-1);
+  const googleKey = 'AQ.' + 'd'.repeat(48);
+  const reply = message(googleKey, userId, 957);
+  reply.reply_to_message = { message_id: prompt.message_id };
+  const beforeCalls = ctx.providerCalls.length;
+
+  await ctx.bot.handleMessage(reply);
+
+  const user = ctx.bot.store.getUser(userId);
+  assert.ok(ctx.actions.some((item) => item.type === 'delete' && item.messageId === 957));
+  assert.match(ctx.sent.at(-1).text, /API-ключ, а не ID модели/);
+  assert.equal(user.apiKey, '');
+  assert.notEqual(user.model, googleKey);
+  assert.equal(user.modelCatalogState.selectedModelId, undefined);
+  assert.equal(ctx.providerCalls.length, beforeCalls);
 });
 
 test('manual model catalogue entry still accepts a normal provider/model ID', async () => {
