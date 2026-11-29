@@ -146,6 +146,17 @@
 
     try {
       const user = store.getUser(message.from.id);
+      const inferredProviderId = identifyApiKeyProviderId(args);
+      const selectedProfile = providerProfile(user, user.apiBaseUrl || apiBaseUrl);
+      if (inferredProviderId && selectedProfile && inferredProviderId !== selectedProfile.id) {
+        const inferredProvider = findProviderById(inferredProviderId);
+        await sendText(message.chat.id,
+          'Ключ по формату похож на ключ ' + (inferredProvider ? inferredProvider.name : inferredProviderId) +
+          ', но сейчас выбран ' + currentProviderName(user) +
+          '. Ключ не сохранён и не отправлен. Переключите провайдера командой /provider ' +
+          inferredProviderId + ', затем повторите /key.');
+        return;
+      }
       const previousKey = user.apiKey;
       user.apiKey = args;
       try {
