@@ -4,18 +4,25 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#111827">
-<title>TG Nexus — Terms of Service</title>
+<title>TG Nexus — Terms of Service / Умови використання</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b1220;color:#e5e7eb}
 body{margin:0;padding:32px 16px;line-height:1.65}main{max-width:820px;margin:0 auto;background:#111827;border:1px solid #263244;border-radius:18px;padding:28px}
 h1,h2{line-height:1.25;color:#fff}h1{font-size:2rem}h2{font-size:1.15rem;margin-top:28px}a{color:#93c5fd}.muted{color:#9ca3af}.footer{border-top:1px solid #263244;margin-top:30px;padding-top:20px}
+.lang-switch{display:flex;gap:10px;margin:16px 0 24px}.lang-switch a{padding:7px 12px;border:1px solid #334155;border-radius:9px;text-decoration:none}.lang-switch a[aria-current="true"]{background:#1e3a5f;border-color:#60a5fa}
+section[hidden]{display:none}
 @media(max-width:560px){body{padding:12px}main{padding:20px 16px}h1{font-size:1.6rem}}
 </style>
 </head>
 <body><main>
 <p class="muted">TG Nexus · Version 1.1 · Effective 26 November 2026</p>
+<nav class="lang-switch" aria-label="Language">
+<a href="?lang=en" data-switch="en">English</a>
+<a href="?lang=uk" data-switch="uk">Українська</a>
+</nav>
+<section data-language="en">
 <h1>Terms of Service</h1>
-<p>These Terms explain the rules for using TG Nexus, including its Telegram bot and Mini App. By selecting <strong>Accept &amp; Continue</strong> in the bot, you confirm that you have read and agree to this version of these Terms and the <a href="privacy.html">Privacy Policy</a>.</p>
+<p>These Terms explain the rules for using TG Nexus, including its Telegram bot and Mini App. By selecting <strong>Accept &amp; Continue</strong> in the bot, you confirm that you have read and agree to this version of these Terms and the <a href="privacy.html" data-document-link>Privacy Policy</a>.</p>
 <h2>1. Service description</h2>
 <p>TG Nexus is an interface for working with AI models through external API providers. You choose the provider, endpoint and model. TG Nexus does not own or operate third-party AI models.</p>
 <h2>2. Third-party services</h2>
@@ -40,5 +47,56 @@ h1,h2{line-height:1.25;color:#fff}h1{font-size:2rem}h2{font-size:1.15rem;margin-
 <p>Fees or usage charges imposed by an external AI API provider are separate from TG Nexus PRO and are not included in the Stars prices. For payment questions or refund requests, use /paysupport in the bot or contact the official support channel. Any refund is handled in accordance with applicable Telegram rules and applicable law.</p>
 <h2>10. Updates and contact</h2>
 <p>These Terms may be updated when the service or its rules change. A new version may require you to accept the updated Terms before continuing to use the Telegram bot.</p>
-<div class="footer"><p><strong>Created by Mr tet0r</strong></p><p>📩 Support: <a href="https://t.me/TG_Nexus_official">Nexus Telegram Channel</a></p><p><a href="privacy.html">Privacy Policy</a></p></div>
-</main></body></html>
+</section>
+<section data-language="uk" hidden>
+<h1>Умови використання</h1>
+<p>Ці Умови визначають правила користування TG Nexus, зокрема Telegram-ботом і мініпрограмою. Натискаючи <strong>«Прийняти та продовжити»</strong> в боті, ви підтверджуєте, що прочитали й погоджуєтеся з цією редакцією Умов та <a href="privacy.html" data-document-link>Політикою конфіденційності</a>.</p>
+<h2>1. Опис сервісу</h2>
+<p>TG Nexus — це інтерфейс для роботи з моделями штучного інтелекту через зовнішніх API-постачальників. Ви самостійно обираєте постачальника, endpoint і модель. TG Nexus не володіє сторонніми моделями ШІ та не керує ними.</p>
+<h2>2. Сторонні сервіси</h2>
+<p>Користування Telegram і будь-яким постачальником ШІ також регулюється його власними умовами, повідомленнями про конфіденційність, правилами доступності та вимогами до користувачів. Ви повинні мати право користуватися кожним підключеним сервісом. Обмеження постачальників, зокрема вікові або регіональні, не можна обходити за допомогою TG Nexus.</p>
+<p>Запити та вкладення, необхідні для виконання запиту, можуть передаватися обраному вами постачальнику ШІ. Функції з кількома агентами можуть передавати контекст завдання додатковим налаштованим постачальникам. Такі постачальники обробляють дані відповідно до власних умов і політик.</p>
+<h2>3. Допустиме використання</h2>
+<p>Ви зобов’язані користуватися TG Nexus законно та дотримуватися правил Telegram і вибраних постачальників. Заборонено використовувати сервіс для порушення прав інших осіб, несанкціонованого доступу до систем, поширення шкідливого програмного забезпечення, обходу засобів безпеки або надсилання чи запиту контенту, забороненого законом або правилами постачальника.</p>
+<p>Ви відповідаєте за надісланий вміст, підключені API-ключі, а також за наявність прав і дозволів, необхідних для передавання файлів або інформації.</p>
+<h2>4. Контент, створений ШІ</h2>
+<p>Відповіді ШІ можуть бути неточними, неповними, застарілими або оманливими. Перевіряйте результати перед використанням, особливо для рішень із юридичними, фінансовими, медичними, безпековими чи іншими суттєвими наслідками. TG Nexus не замінює професійну консультацію.</p>
+<h2>5. API-ключі та безпека облікового запису</h2>
+<p>Ви відповідаєте за захист свого облікового запису Telegram та API-ключів. Не публікуйте облікові дані у відкритих чатах і не передавайте їх людям, яким не довіряєте. TG Nexus використовує доступне захищене сховище клієнта та зашифроване серверне сховище для підтримуваних функцій синхронізації, однак жоден спосіб зберігання чи передавання даних не гарантує повної відсутності ризику.</p>
+<h2>6. Доступність і зміни</h2>
+<p>Функції, підтримувані постачальники та моделі можуть змінюватися. TG Nexus може бути тимчасово недоступним, обмеженим або припинити роботу. Сторонній постачальник може самостійно відхилити запити, змінити ціни чи припинити надання певної моделі.</p>
+<h2>7. Обмеження доступу</h2>
+<p>Доступ може бути обмежений, якщо це необхідно для захисту сервісу, реагування на зловживання, дотримання правил постачальників або виконання вимог чинного законодавства.</p>
+<h2>8. Відповідальність</h2>
+<p>У межах, дозволених чинним законодавством, TG Nexus надається без гарантії того, що кожна відповідь, функція або інтеграція працюватиме безперервно, без помилок чи відповідатиме конкретній меті. Ці Умови не скасовують права або обов’язки, які не можуть бути виключені законом.</p>
+<h2>9. Доступ PRO і Telegram Stars</h2>
+<p>Користувачі відповідних облікових записів Telegram отримують один 12-денний пробний період TG Nexus PRO після прийняття чинної редакції Умов. Пробний період надається лише один раз на обліковий запис Telegram і не запускається повторно після надсилання /start.</p>
+<p>Коли покупки доступні, доступ PRO на визначений строк можна придбати за Telegram Stars (XTR). Доступні періоди та актуальні ціни показуються командою /pro перед оплатою. Покупки є одноразовими платежами й не поновлюються автоматично. Нова покупка продовжує поточний строк дії. Доступ активується лише після підтвердження успішної оплати з боку Telegram.</p>
+<p>Комісії або плата за використання зовнішнього API-постачальника ШІ не входять до TG Nexus PRO і не включені у вартість у Stars. Із питаннями щодо платежів або запитами на повернення коштів звертайтеся через /paysupport у боті або до офіційного каналу підтримки. Повернення коштів здійснюється відповідно до правил Telegram і чинного законодавства.</p>
+<h2>10. Оновлення та зв’язок</h2>
+<p>Ці Умови можуть оновлюватися у разі змін сервісу або його правил. Для продовження користування Telegram-ботом може знадобитися прийняти нову редакцію Умов.</p>
+</section>
+<div class="footer">
+<p><strong>Created by Mr tet0r</strong></p>
+<p>📩 Support: <a href="https://t.me/TG_Nexus_official">Nexus Telegram Channel</a></p>
+<p><a href="privacy.html" data-document-link>Privacy Policy / Політика конфіденційності</a></p>
+</div>
+</main>
+<script>
+(() => {
+  const lang = new URLSearchParams(location.search).get('lang') === 'uk' ? 'uk' : 'en';
+  document.documentElement.lang = lang;
+  document.querySelectorAll('[data-language]').forEach((section) => {
+    section.hidden = section.dataset.language !== lang;
+  });
+  document.querySelectorAll('[data-switch]').forEach((link) => {
+    if (link.dataset.switch === lang) link.setAttribute('aria-current', 'true');
+  });
+  document.querySelectorAll('[data-document-link]').forEach((link) => {
+    const url = new URL(link.href, location.href);
+    url.searchParams.set('lang', lang);
+    link.href = url.toString();
+  });
+})();
+</script>
+</body></html>
