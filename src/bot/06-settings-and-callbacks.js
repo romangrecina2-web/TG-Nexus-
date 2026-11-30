@@ -133,74 +133,88 @@ function getSettingsUrl() {
   }
 
   function settingsMessageText(user, view = 'main') {
+    const t = (uk, en) => uiText(user, uk, en);
     const promptSettings = getEffectiveUserSettings(user.id, user.settings || {});
     const promptLimit = hasProAccess(user.id) ? MAX_SYSTEM_PROMPT_LENGTH : TG_NEXUS_FREE_PROMPT_LIMIT;
     if (view === 'system-prompt') {
       const prompt = String(promptSettings.systemPrompt || '').trim();
-      if (!prompt || prompt === systemPrompt) return 'Инструкция ИИ\n\nСейчас используется стандартная инструкция, заданная на сервере.\nВы можете задать собственную или оставить стандартную.';
-      return 'Инструкция ИИ\n\nПользовательская инструкция активна (' + prompt.length + ' символов).\n\n' +
-        prompt.slice(0, 600) + (prompt.length > 600 ? '…' : '') + '\n\nДля изменения нажмите кнопку ниже.';
+      if (!prompt || prompt === systemPrompt) return t(
+        'Інструкція ШІ\n\nЗараз використовується стандартна інструкція, задана на сервері.\nВи можете задати власну або залишити стандартну.',
+        'AI instructions\n\nThe default instructions configured on the server are currently in use.\nYou can set your own instructions or keep the default.'
+      );
+      return t('Інструкція ШІ\n\nВласна інструкція активна (', 'AI instructions\n\nCustom instructions are active (') +
+        prompt.length + t(' символів).\n\n', ' characters).\n\n') +
+        prompt.slice(0, 600) + (prompt.length > 600 ? '…' : '') +
+        t('\n\nЩоб змінити інструкцію, натисніть кнопку нижче.', '\n\nPress the button below to change the instructions.');
     }
     if (view === 'system-prompt-input') {
-      return 'Отправьте одним сообщением новую инструкцию для ИИ. Можно использовать несколько строк.\n\n' +
-        'Максимум — ' + promptLimit + ' символов. Это значение будет применяться ко всем новым запросам в Telegram и синхронизироваться с Mini App.\n\n' +
-        'Для отмены отправьте /cancel. Чтобы вернуть стандартную инструкцию, используйте кнопку «Сбросить» в предыдущем меню.';
+      return t(
+        'Надішліть одним повідомленням нову інструкцію для ШІ. Можна використовувати кілька рядків.\n\nМаксимум — ',
+        'Send the new AI instructions in a single message. Multiple lines are supported.\n\nMaximum length: '
+      ) + promptLimit + t(
+        ' символів. Це значення застосовуватиметься до всіх нових запитів у Telegram і синхронізуватиметься з Mini App.\n\nДля скасування надішліть /cancel. Щоб повернути стандартну інструкцію, скористайтеся кнопкою «Скинути» в попередньому меню.',
+        ' characters. This setting applies to all new Telegram requests and is synchronized with the Mini App.\n\nSend /cancel to cancel. To restore the default instructions, use “Reset” in the previous menu.'
+      );
     }
     if (view === 'sandbox-confirm') {
-      return 'Включить JavaScript-песочницу в Mini App?\n\n' +
-        'ИИ сможет запускать JavaScript в изолированном iframe браузера. Код не получает доступ к файлам, хранилищу или API-ключу.\n\n' +
-        'Сетевой доступ останется выключенным и включается отдельно. Выполнение кода может расходовать ресурсы устройства.\n\n' +
-        'Разрешить запуск?';
+      return t(
+        'Увімкнути JavaScript-пісочницю в Mini App?\n\nШІ зможе запускати JavaScript в ізольованому iframe браузера. Код не матиме доступу до файлів, сховища чи API-ключа.\n\nМережевий доступ залишиться вимкненим і вмикається окремо. Виконання коду може використовувати ресурси пристрою.\n\nДозволити запуск?',
+        'Enable the JavaScript sandbox in the Mini App?\n\nAI will be able to run JavaScript in an isolated browser iframe. The code cannot access files, storage, or your API key.\n\nNetwork access remains disabled and must be enabled separately. Code execution may use device resources.\n\nAllow execution?'
+      );
     }
-    if (view === 'tokens') return 'Выберите лимит ответа. Текущее значение: ' + currentTokenLimit(user) + ' токенов.';
-    if (view === 'timeout') return 'Выберите время ожидания ответа провайдера. Текущее значение: ' + currentRequestTimeout(user) + ' секунд.';
-    if (view === 'timeout-input') return 'Отправьте одним сообщением целое число секунд от 10 до ' + (hasProAccess(user.id) ? 7200 : 120) + '. Для отмены отправьте /cancel.';
+    if (view === 'tokens') return t('Оберіть ліміт відповіді. Поточне значення: ', 'Choose the response token limit. Current value: ') + currentTokenLimit(user) + t(' токенів.', ' tokens.');
+    if (view === 'timeout') return t('Оберіть час очікування відповіді постачальника. Поточне значення: ', 'Choose the provider response timeout. Current value: ') + currentRequestTimeout(user) + t(' секунд.', ' seconds.');
+    if (view === 'timeout-input') return t('Надішліть ціле число секунд від 10 до ', 'Send a whole number of seconds from 10 to ') +
+      (hasProAccess(user.id) ? 7200 : 120) + t('. Для скасування надішліть /cancel.', '. Send /cancel to cancel.');
     if (view === 'reasoning') {
       const current = user.settings && user.settings.reasoning || 'auto';
-      return 'Выберите уровень рассуждений. Текущее значение: ' + (reasoningLabels[current] || 'Авто') + '.';
+      const labels = { auto: t('Авто', 'Auto'), minimal: t('Мінімальний', 'Minimal'), low: t('Низький', 'Low'), medium: t('Середній', 'Medium'), high: t('Високий', 'High'), xhigh: t('Максимальний', 'Maximum') };
+      return t('Оберіть рівень міркувань. Поточне значення: ', 'Choose the reasoning effort. Current value: ') + (labels[current] || labels.auto) + '.';
     }
     if (view === 'models') {
       const entry = modelChoiceCache.get(String(user.id || ''));
       const count = entry && Array.isArray(entry.models) ? entry.models.length : 0;
-      return 'Выберите модель из списка провайдера' + (count ? ' (' + count + ' вариантов)' : '') + '.';
+      return t('Оберіть модель зі списку постачальника', 'Choose a model from the provider list') +
+        (count ? ' (' + count + t(' варіантів', ' options') + ')' : '') + '.';
     }
     const providersView = String(view).match(/^providers:(\d+)$/);
     if (providersView) {
       const page = Math.max(0, Math.min(Math.ceil(PROVIDER_CATALOG.length / 10) - 1, Number(providersView[1])));
       const start = page * 10;
       const current = currentProvider(user);
-      return 'Выберите API-провайдера. Сейчас: ' + currentProviderName(user) + '.\n' +
+      return t('Оберіть API-постачальника. Зараз: ', 'Choose an API provider. Current: ') + currentProviderName(user) + '.\n' +
         PROVIDER_CATALOG.slice(start, start + 10).map((provider) =>
           (current && current.id === provider.id ? '✓ ' : '• ') + provider.name + ' (' + provider.id + ')'
-        ).join('\n') + '\nСтраница ' + (page + 1) + ' из ' + Math.ceil(PROVIDER_CATALOG.length / 10) +
-        '. При смене старый ключ и модель отключаются.';
+        ).join('\n') + '\n' + t('Сторінка ', 'Page ') + (page + 1) + t(' із ', ' of ') + Math.ceil(PROVIDER_CATALOG.length / 10) +
+        t('. Під час зміни постачальника старий ключ і модель буде вимкнено.', '. Changing the provider disables the previous key and model.');
     }
 
     const settings = getEffectiveUserSettings(user.id, user.settings || {});
     const customPrompt = typeof settings.systemPrompt === 'string' &&
       settings.systemPrompt.trim() && settings.systemPrompt !== systemPrompt;
     return [
-      '⚙️ Настройки TG Nexus',
+      t('⚙️ Налаштування TG Nexus', '⚙️ TG Nexus settings'),
       '',
-      'Подключение',
-      'Провайдер: ' + currentProviderName(user),
+      t('Підключення', 'Connection'),
+      t('Постачальник: ', 'Provider: ') + currentProviderName(user),
       'API: ' + settingsApiEndpointLabel(user),
-      'Модель: ' + currentUserModel(user),
-      'API-ключ: ' + (user.apiKey ? 'сохранён' : 'не добавлен'),
+      t('Модель: ', 'Model: ') + currentUserModel(user),
+      t('API-ключ: ', 'API key: ') + (user.apiKey ? t('збережено', 'saved') : t('не додано', 'not added')),
       '',
-      'Параметры ответа',
-      'Рассуждения: ' + (reasoningLabels[settings.reasoning || 'auto'] || 'Авто'),
-      'Лимит ответа: ' + currentTokenLimit(user) + ' токенов',
-      'Время ожидания ответа: ' + currentRequestTimeout(user) + ' секунд',
-      'Инструкция: ' + (customPrompt ? 'пользовательская' : 'по умолчанию'),
+      t('Параметри відповіді', 'Response settings'),
+      t('Міркування: ', 'Reasoning: ') + (settings.reasoning || 'auto'),
+      t('Ліміт відповіді: ', 'Response limit: ') + currentTokenLimit(user) + t(' токенів', ' tokens'),
+      t('Час очікування відповіді: ', 'Response timeout: ') + currentRequestTimeout(user) + t(' секунд', ' seconds'),
+      t('Інструкція: ', 'Instructions: ') + (customPrompt ? t('власна', 'custom') : t('за замовчуванням', 'default')),
       '',
-      'Инструменты',
-      'Интернет-поиск: ' + (settings.internetSearch === true ? 'включён' : 'выключен'),
-      'Песочница: ' + (settings.sandbox === true ? 'включена в Mini App' : 'выключена')
+      t('Інструменти', 'Tools'),
+      t('Пошук в інтернеті: ', 'Internet search: ') + (settings.internetSearch === true ? t('увімкнено', 'enabled') : t('вимкнено', 'disabled')),
+      t('Пісочниця: ', 'Sandbox: ') + (settings.sandbox === true ? t('увімкнена в Mini App', 'enabled in Mini App') : t('вимкнена', 'disabled'))
     ].join('\n');
   }
 
   function settingsRichMessage(user) {
+    const t = (uk, en) => uiText(user, uk, en);
     const settings = getEffectiveUserSettings(user.id, user.settings || {});
     const customPrompt = typeof settings.systemPrompt === 'string' &&
       settings.systemPrompt.trim() && settings.systemPrompt !== systemPrompt;
@@ -209,49 +223,48 @@ function getSettingsUrl() {
     const searchEnabled = settings.internetSearch === true;
     const sandboxEnabled = settings.sandbox === true;
     const blocks = [
-      modelCatalogBlocksHeading('Настройки TG Nexus', 1),
-      modelCatalogBlocksHeading('Подключение', 2),
-      modelCatalogBlocksParagraph('Провайдер: ' + currentProviderName(user)),
+      modelCatalogBlocksHeading(t('Налаштування TG Nexus', 'TG Nexus settings'), 1),
+      modelCatalogBlocksHeading(t('Підключення', 'Connection'), 2),
+      modelCatalogBlocksParagraph(t('Постачальник: ', 'Provider: ') + currentProviderName(user)),
       modelCatalogBlocksParagraph('API: ' + settingsApiEndpointLabel(user)),
-      modelCatalogBlocksParagraph('Модель: ' + modelLabel),
-      modelCatalogBlocksParagraph('API-ключ: ' + (user.apiKey ? 'сохранён' : 'не добавлен')),
-      modelCatalogBlocksHeading('Параметры ответа', 2),
+      modelCatalogBlocksParagraph(t('Модель: ', 'Model: ') + modelLabel),
+      modelCatalogBlocksParagraph(t('API-ключ: ', 'API key: ') + (user.apiKey ? t('збережено', 'saved') : t('не додано', 'not added'))),
+      modelCatalogBlocksHeading(t('Параметри відповіді', 'Response settings'), 2),
       modelCatalogBlocksParagraph(
-        'Рассуждения: ' + (reasoningLabels[settings.reasoning || 'auto'] || 'Авто') +
-        ' · Лимит: ' + currentTokenLimit(user).toLocaleString('ru-RU') +
-        ' токенов · Тайм-аут: ' + currentRequestTimeout(user) + ' с'
+        t('Міркування: ', 'Reasoning: ') + (settings.reasoning || 'auto') +
+        ' · ' + t('Ліміт: ', 'Limit: ') + currentTokenLimit(user).toLocaleString(user.language === 'en' ? 'en-US' : 'uk-UA') +
+        t(' токенів · Тайм-аут: ', ' tokens · Timeout: ') + currentRequestTimeout(user) + t(' с', ' sec')
       ),
-      modelCatalogBlocksParagraph('Инструкция: ' + (customPrompt ? 'пользовательская' : 'по умолчанию')),
-      modelCatalogBlocksHeading('Инструменты', 2),
+      modelCatalogBlocksParagraph(t('Інструкція: ', 'Instructions: ') + (customPrompt ? t('власна', 'custom') : t('за замовчуванням', 'default'))),
+      modelCatalogBlocksHeading(t('Інструменти', 'Tools'), 2),
       modelCatalogBlocksParagraph(
-        'Интернет-поиск: ' + (searchEnabled ? 'включён' : 'выключен') +
-        ' · Песочница: ' + (sandboxEnabled ? 'включена' : 'выключена')
+        t('Пошук в інтернеті: ', 'Internet search: ') + (searchEnabled ? t('увімкнено', 'enabled') : t('вимкнено', 'disabled')) +
+        ' · ' + t('Пісочниця: ', 'Sandbox: ') + (sandboxEnabled ? t('увімкнена', 'enabled') : t('вимкнена', 'disabled'))
       ),
       modelCatalogBlocksButtons([
-        modelCatalogButton('🤖 Модель', 'tn:model', 'primary'),
-        modelCatalogButton('🔌 Провайдер', 'tn:providers:0')
+        modelCatalogButton('🤖 ' + t('Модель', 'Model'), 'tn:model', 'primary'),
+        modelCatalogButton('🔌 ' + t('Постачальник', 'Provider'), 'tn:providers:0')
       ]),
       modelCatalogBlocksButtons([
-        modelCatalogButton('🧠 Рассуждения', 'tn:reason'),
-        modelCatalogButton('🎛 Лимит ответа', 'tn:tokens')
+        modelCatalogButton('🧠 ' + t('Міркування', 'Reasoning'), 'tn:reason'),
+        modelCatalogButton('🎛 ' + t('Ліміт відповіді', 'Response limit'), 'tn:tokens')
       ]),
       modelCatalogBlocksButtons([
-        modelCatalogButton('⏱ Тайм-аут', 'tn:timeout'),
-        modelCatalogButton('📝 Инструкция', 'tn:prompt')
+        modelCatalogButton('⏱ ' + t('Тайм-аут', 'Timeout'), 'tn:timeout'),
+        modelCatalogButton('📝 ' + t('Інструкція', 'Instructions'), 'tn:prompt')
       ]),
       modelCatalogBlocksButtons([
-        modelCatalogButton('🌐 Поиск: ' + (searchEnabled ? 'ВКЛ' : 'ВЫКЛ'), 'tn:search', searchEnabled ? 'success' : 'danger'),
-        modelCatalogButton('🧪 Песочница: ' + (sandboxEnabled ? 'ВКЛ' : 'ВЫКЛ'), 'tn:sandbox', sandboxEnabled ? 'success' : 'danger')
+        modelCatalogButton('🌐 ' + t('Пошук: ', 'Search: ') + (searchEnabled ? 'ON' : 'OFF'), 'tn:search', searchEnabled ? 'success' : 'danger'),
+        modelCatalogButton('🧪 ' + t('Пісочниця: ', 'Sandbox: ') + (sandboxEnabled ? 'ON' : 'OFF'), 'tn:sandbox', sandboxEnabled ? 'success' : 'danger')
       ])
     ];
     if (isBillingAdmin(user.id)) {
       blocks.push(modelCatalogBlocksButtons([
-        modelCatalogButton('🛡️ Админ-панель', 'admin:home', 'primary')
+        modelCatalogButton('🛡️ ' + t('Адмін-панель', 'Admin panel'), 'admin:home', 'primary')
       ]));
     }
     return modelCatalogRich(blocks);
   }
-
 
   function isSettingsSelectionView(view) {
     return view === 'tokens' || view === 'timeout' || view === 'reasoning' ||
@@ -259,19 +272,21 @@ function getSettingsUrl() {
   }
 
   function settingsSelectionRichMessage(user, view) {
+    const t = (uk, en) => uiText(user, uk, en);
     const settings = getEffectiveUserSettings(user.id, user.settings || {});
-    const blocks = [modelCatalogBlocksHeading('Настройки TG Nexus', 1)];
-
+    const reasoning = {
+      auto: t('Авто', 'Auto'), minimal: t('Мінімальний', 'Minimal'),
+      low: t('Низький', 'Low'), medium: t('Середній', 'Medium'),
+      high: t('Високий', 'High'), xhigh: t('Максимальний', 'Maximum')
+    };
+    const blocks = [modelCatalogBlocksHeading(t('Налаштування TG Nexus', 'TG Nexus settings'), 1)];
     const appendRows = (items, perRow, createButton) => {
       for (let index = 0; index < items.length; index += perRow) {
-        blocks.push(modelCatalogBlocksButtons(
-          items.slice(index, index + perRow).map(createButton)
-        ));
+        blocks.push(modelCatalogBlocksButtons(items.slice(index, index + perRow).map(createButton)));
       }
     };
-
     const appendBack = () => blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton('← Назад к настройкам', 'tn:back')
+      modelCatalogButton('← ' + t('Назад до налаштувань', 'Back to settings'), 'tn:back')
     ]));
 
     if (view === 'timeout') {
@@ -279,47 +294,38 @@ function getSettingsUrl() {
       const allChoices = [10, 30, 60, 120, 180, 300, 600, 1800, 3600, 7200];
       const choices = hasProAccess(user.id) ? allChoices : allChoices.filter((value) => value <= 120);
       blocks.push(
-        modelCatalogBlocksHeading('Параметры ответа', 2),
-        modelCatalogBlocksParagraph('Время ожидания ответа провайдера'),
-        modelCatalogBlocksParagraph('Текущее значение: ' + current + ' секунд'),
-        modelCatalogBlocksHeading('Выберите новое значение', 3)
+        modelCatalogBlocksHeading(t('Параметри відповіді', 'Response settings'), 2),
+        modelCatalogBlocksParagraph(t('Час очікування відповіді постачальника', 'Provider response timeout')),
+        modelCatalogBlocksParagraph(t('Поточне значення: ', 'Current value: ') + current + t(' секунд', ' seconds')),
+        modelCatalogBlocksHeading(t('Оберіть нове значення', 'Choose a new value'), 3)
       );
-      appendRows(choices, 3, (value) => modelCatalogButton(
-        (value === current ? '✓ ' : '') + value + ' с',
-        'tn:timeout:' + value,
-        value === current ? 'success' : undefined
-      ));
-      blocks.push(modelCatalogBlocksButtons([
-        modelCatalogButton('✍️ Ввести своё значение', 'tn:timeout:custom')
-      ]));
+      appendRows(choices, 3, (value) => modelCatalogButton((value === current ? '✓ ' : '') + value + t(' с', ' sec'),
+        'tn:timeout:' + value, value === current ? 'success' : undefined));
+      blocks.push(modelCatalogBlocksButtons([modelCatalogButton('✍️ ' + t('Ввести власне значення', 'Enter a custom value'), 'tn:timeout:custom')]));
       appendBack();
     } else if (view === 'tokens') {
       const current = currentTokenLimit(user);
       blocks.push(
-        modelCatalogBlocksHeading('Параметры ответа', 2),
-        modelCatalogBlocksParagraph('Лимит ответа'),
-        modelCatalogBlocksParagraph('Текущее значение: ' + current.toLocaleString('ru-RU') + ' токенов'),
-        modelCatalogBlocksHeading('Выберите лимит', 3)
+        modelCatalogBlocksHeading(t('Параметри відповіді', 'Response settings'), 2),
+        modelCatalogBlocksParagraph(t('Ліміт відповіді', 'Response limit')),
+        modelCatalogBlocksParagraph(t('Поточне значення: ', 'Current value: ') + current.toLocaleString(user.language === 'en' ? 'en-US' : 'uk-UA') + t(' токенів', ' tokens')),
+        modelCatalogBlocksHeading(t('Оберіть ліміт', 'Choose a limit'), 3)
       );
-      appendRows(hasProAccess(user.id) ? tokenPresets : tokenPresets.filter((value) => value <= 1_200), 3, (value) => modelCatalogButton(
-        (value === current ? '✓ ' : '') + value.toLocaleString('ru-RU'),
-        'tn:t:' + value,
-        value === current ? 'success' : undefined
-      ));
+      appendRows(hasProAccess(user.id) ? tokenPresets : tokenPresets.filter((value) => value <= 1_200), 3,
+        (value) => modelCatalogButton((value === current ? '✓ ' : '') + value.toLocaleString(user.language === 'en' ? 'en-US' : 'uk-UA'), 'tn:t:' + value,
+          value === current ? 'success' : undefined));
       appendBack();
     } else if (view === 'reasoning') {
       const current = settings.reasoning || 'auto';
       blocks.push(
-        modelCatalogBlocksHeading('Параметры ответа', 2),
-        modelCatalogBlocksParagraph('Уровень рассуждений'),
-        modelCatalogBlocksParagraph('Текущее значение: ' + (reasoningLabels[current] || 'Авто')),
-        modelCatalogBlocksHeading('Выберите уровень', 3)
+        modelCatalogBlocksHeading(t('Параметри відповіді', 'Response settings'), 2),
+        modelCatalogBlocksParagraph(t('Рівень міркувань', 'Reasoning effort')),
+        modelCatalogBlocksParagraph(t('Поточне значення: ', 'Current value: ') + (reasoning[current] || reasoning.auto)),
+        modelCatalogBlocksHeading(t('Оберіть рівень', 'Choose an effort level'), 3)
       );
-      appendRows(hasProAccess(user.id) ? reasoningChoices : ['auto'], 2, (value) => modelCatalogButton(
-        (value === current ? '✓ ' : '') + reasoningLabels[value],
-        'tn:r:' + value,
-        value === current ? 'success' : undefined
-      ));
+      appendRows(hasProAccess(user.id) ? reasoningChoices : ['auto'], 2,
+        (value) => modelCatalogButton((value === current ? '✓ ' : '') + (reasoning[value] || value), 'tn:r:' + value,
+          value === current ? 'success' : undefined));
       appendBack();
     } else {
       const match = String(view).match(/^providers:(\d+)$/);
@@ -328,104 +334,96 @@ function getSettingsUrl() {
       const current = currentProvider(user);
       const providers = PROVIDER_CATALOG.slice(page * 10, page * 10 + 10);
       blocks.push(
-        modelCatalogBlocksHeading('Подключение', 2),
-        modelCatalogBlocksParagraph('Текущий провайдер: ' + currentProviderName(user)),
-        modelCatalogBlocksParagraph('Выберите API-провайдера · Страница ' + (page + 1) + ' из ' + pageCount),
-        modelCatalogBlocksHeading('Доступные провайдеры', 3)
+        modelCatalogBlocksHeading(t('Підключення', 'Connection'), 2),
+        modelCatalogBlocksParagraph(t('Поточний постачальник: ', 'Current provider: ') + currentProviderName(user)),
+        modelCatalogBlocksParagraph(t('Оберіть API-постачальника · Сторінка ', 'Choose an API provider · Page ') + (page + 1) + t(' із ', ' of ') + pageCount),
+        modelCatalogBlocksHeading(t('Доступні постачальники', 'Available providers'), 3)
       );
       appendRows(providers, 2, (provider) => {
         const selected = current && current.id === provider.id;
-        return modelCatalogButton(
-          (selected ? '✓ ' : '') + provider.name,
-          'tn:provider:' + provider.id,
-          selected ? 'success' : undefined
-        );
+        return modelCatalogButton((selected ? '✓ ' : '') + provider.name, 'tn:provider:' + provider.id,
+          selected ? 'success' : undefined);
       });
       const navigation = [];
-      if (page > 0) navigation.push(modelCatalogButton('← Предыдущие', 'tn:providers:' + (page - 1)));
-      if (page + 1 < pageCount) navigation.push(modelCatalogButton('Следующие →', 'tn:providers:' + (page + 1)));
+      if (page > 0) navigation.push(modelCatalogButton('← ' + t('Попередні', 'Previous'), 'tn:providers:' + (page - 1)));
+      if (page + 1 < pageCount) navigation.push(modelCatalogButton(t('Наступні', 'Next') + ' →', 'tn:providers:' + (page + 1)));
       if (navigation.length) blocks.push(modelCatalogBlocksButtons(navigation));
-      blocks.push(modelCatalogBlocksParagraph('При смене провайдера прежний API-ключ и модель могут быть сброшены.'));
+      blocks.push(modelCatalogBlocksParagraph(t(
+        'Під час зміни постачальника попередній API-ключ і модель можуть бути скинуті.',
+        'Changing providers may reset the previous API key and model.'
+      )));
       appendBack();
     }
-
     return modelCatalogRich(blocks);
   }
 
   function settingsKeyboard(user, view = 'main') {
+    const t = (uk, en) => uiText(user, uk, en);
+    const reasoning = {
+      auto: t('Авто', 'Auto'), minimal: t('Мінімальний', 'Minimal'),
+      low: t('Низький', 'Low'), medium: t('Середній', 'Medium'),
+      high: t('Високий', 'High'), xhigh: t('Максимальний', 'Maximum')
+    };
+    const back = '← ' + t('Назад', 'Back');
     if (view === 'system-prompt') {
-      return {
-        inline_keyboard: [
-          [{ text: '✍️ Изменить инструкцию', callback_data: 'tn:prompt:edit' }],
-          [{ text: '♻️ Сбросить к стандартной', callback_data: 'tn:prompt:reset' }],
-          [{ text: '← Назад', callback_data: 'tn:back' }]
-        ]
-      };
+      return { inline_keyboard: [
+        [{ text: '✍️ ' + t('Змінити інструкцію', 'Edit instructions'), callback_data: 'tn:prompt:edit' }],
+        [{ text: '♻️ ' + t('Скинути до стандартної', 'Reset to default'), callback_data: 'tn:prompt:reset' }],
+        [{ text: back, callback_data: 'tn:back' }]
+      ] };
     }
-    if (view === 'system-prompt-input') {
-      return { inline_keyboard: [[{ text: '← Назад', callback_data: 'tn:back' }]] };
-    }
+    if (view === 'system-prompt-input') return { inline_keyboard: [[{ text: back, callback_data: 'tn:back' }]] };
     if (view === 'sandbox-confirm') {
-      return {
-        inline_keyboard: [
-          [{ text: '✅ Разрешить песочницу', callback_data: 'tn:sandbox:confirm' }],
-          [{ text: 'Отмена', callback_data: 'tn:sandbox:cancel' }]
-        ]
-      };
+      return { inline_keyboard: [
+        [{ text: '✅ ' + t('Дозволити пісочницю', 'Enable sandbox'), callback_data: 'tn:sandbox:confirm' }],
+        [{ text: t('Скасувати', 'Cancel'), callback_data: 'tn:sandbox:cancel' }]
+      ] };
     }
     if (view === 'timeout') {
       const current = currentRequestTimeout(user);
       const allChoices = [10, 30, 60, 120, 180, 300, 600, 1800, 3600, 7200];
       const choices = hasProAccess(user.id) ? allChoices : allChoices.filter((value) => value <= 120);
       const rows = [];
-      for (let i = 0; i < choices.length; i += 3) {
-        rows.push(choices.slice(i, i + 3).map((value) => ({
-          text: (value === current ? '✓ ' : '') + value + ' с',
-          callback_data: 'tn:timeout:' + value
-        })));
-      }
-      rows.push([{ text: '✍️ Ввести своё значение', callback_data: 'tn:timeout:custom' }]);
-      rows.push([{ text: '← Назад', callback_data: 'tn:back' }]);
+      for (let i = 0; i < choices.length; i += 3) rows.push(choices.slice(i, i + 3).map((value) => ({
+        text: (value === current ? '✓ ' : '') + value + t(' с', ' sec'),
+        callback_data: 'tn:timeout:' + value
+      })));
+      rows.push([{ text: '✍️ ' + t('Ввести власне значення', 'Enter a custom value'), callback_data: 'tn:timeout:custom' }]);
+      rows.push([{ text: back, callback_data: 'tn:back' }]);
       return { inline_keyboard: rows };
     }
-    if (view === 'timeout-input') return { inline_keyboard: [[{ text: '← Назад', callback_data: 'tn:back' }]] };
+    if (view === 'timeout-input') return { inline_keyboard: [[{ text: back, callback_data: 'tn:back' }]] };
     if (view === 'tokens') {
       const current = currentTokenLimit(user);
       const rows = [];
       const availableTokens = hasProAccess(user.id) ? tokenPresets : tokenPresets.filter((value) => value <= 1_200);
-      for (let i = 0; i < availableTokens.length; i += 3) {
-        rows.push(availableTokens.slice(i, i + 3).map((value) => ({
-          text: (value === current ? '✓ ' : '') + value.toLocaleString('ru-RU'),
-          callback_data: 'tn:t:' + value
-        })));
-      }
-      rows.push([{ text: '← Назад', callback_data: 'tn:back' }]);
+      for (let i = 0; i < availableTokens.length; i += 3) rows.push(availableTokens.slice(i, i + 3).map((value) => ({
+        text: (value === current ? '✓ ' : '') + value.toLocaleString(user.language === 'en' ? 'en-US' : 'uk-UA'),
+        callback_data: 'tn:t:' + value
+      })));
+      rows.push([{ text: back, callback_data: 'tn:back' }]);
       return { inline_keyboard: rows };
     }
     if (view === 'reasoning') {
       const current = user.settings && user.settings.reasoning || 'auto';
       const rows = [];
       const availableReasoning = hasProAccess(user.id) ? reasoningChoices : ['auto'];
-      for (let i = 0; i < availableReasoning.length; i += 2) {
-        rows.push(availableReasoning.slice(i, i + 2).map((value) => ({
-          text: (value === current ? '✓ ' : '') + reasoningLabels[value],
-          callback_data: 'tn:r:' + value
-        })));
-      }
-      rows.push([{ text: '← Назад', callback_data: 'tn:back' }]);
+      for (let i = 0; i < availableReasoning.length; i += 2) rows.push(availableReasoning.slice(i, i + 2).map((value) => ({
+        text: (value === current ? '✓ ' : '') + (reasoning[value] || value),
+        callback_data: 'tn:r:' + value
+      })));
+      rows.push([{ text: back, callback_data: 'tn:back' }]);
       return { inline_keyboard: rows };
     }
     if (view === 'models') {
       const entry = modelChoiceCache.get(String(user.id || ''));
       const models = entry && entry.expiresAt > Date.now() ? entry.models : [];
       const rows = [];
-      for (let i = 0; i < models.length; i += 2) {
-        rows.push(models.slice(i, i + 2).map((model, offset) => ({
-          text: (model === currentUserModel(user) ? '✓ ' : '') + model.slice(0, 40),
-          callback_data: 'tn:m:' + (i + offset)
-        })));
-      }
-      rows.push([{ text: '← Назад', callback_data: 'tn:back' }]);
+      for (let i = 0; i < models.length; i += 2) rows.push(models.slice(i, i + 2).map((model, offset) => ({
+        text: (model === currentUserModel(user) ? '✓ ' : '') + model.slice(0, 40),
+        callback_data: 'tn:m:' + (i + offset)
+      })));
+      rows.push([{ text: back, callback_data: 'tn:back' }]);
       return { inline_keyboard: rows };
     }
     const providersView = String(view).match(/^providers:(\d+)$/);
@@ -434,50 +432,47 @@ function getSettingsUrl() {
       const current = currentProvider(user);
       const providers = PROVIDER_CATALOG.slice(page * 10, page * 10 + 10);
       const rows = [];
-      for (let i = 0; i < providers.length; i += 2) {
-        rows.push(providers.slice(i, i + 2).map((provider) => ({
-          text: (current && current.id === provider.id ? '✓ ' : '') + provider.name.slice(0, 35),
-          callback_data: 'tn:provider:' + provider.id
-        })));
-      }
+      for (let i = 0; i < providers.length; i += 2) rows.push(providers.slice(i, i + 2).map((provider) => ({
+        text: (current && current.id === provider.id ? '✓ ' : '') + provider.name.slice(0, 35),
+        callback_data: 'tn:provider:' + provider.id
+      })));
       const navigation = [];
-      if (page > 0) navigation.push({ text: '← Предыдущие', callback_data: 'tn:providers:' + (page - 1) });
-      if (page < Math.ceil(PROVIDER_CATALOG.length / 10) - 1) navigation.push({ text: 'Следующие →', callback_data: 'tn:providers:' + (page + 1) });
+      if (page > 0) navigation.push({ text: '← ' + t('Попередні', 'Previous'), callback_data: 'tn:providers:' + (page - 1) });
+      if (page < Math.ceil(PROVIDER_CATALOG.length / 10) - 1) navigation.push({ text: t('Наступні', 'Next') + ' →', callback_data: 'tn:providers:' + (page + 1) });
       if (navigation.length) rows.push(navigation);
-      rows.push([{ text: '← Назад', callback_data: 'tn:back' }]);
+      rows.push([{ text: back, callback_data: 'tn:back' }]);
       return { inline_keyboard: rows };
     }
-
     const settings = getEffectiveUserSettings(user.id, user.settings || {});
     const rows = [
       [
-        { text: '🤖 Модель', callback_data: 'tn:model' },
-        { text: '🔌 Провайдер', callback_data: 'tn:providers:0' }
+        { text: '🤖 ' + t('Модель', 'Model'), callback_data: 'tn:model' },
+        { text: '🔌 ' + t('Постачальник', 'Provider'), callback_data: 'tn:providers:0' }
       ],
       [
-        { text: '🧠 Рассуждения', callback_data: 'tn:reason' },
-        { text: '🎛 Лимит ответа', callback_data: 'tn:tokens' }
+        { text: '🧠 ' + t('Міркування', 'Reasoning'), callback_data: 'tn:reason' },
+        { text: '🎛 ' + t('Ліміт відповіді', 'Response limit'), callback_data: 'tn:tokens' }
       ],
       [
-        { text: '⏱ Тайм-аут: ' + currentRequestTimeout(user) + ' с', callback_data: 'tn:timeout' },
-        { text: '📝 Инструкция', callback_data: 'tn:prompt' }
+        { text: '⏱ ' + t('Тайм-аут: ', 'Timeout: ') + currentRequestTimeout(user) + t(' с', ' sec'), callback_data: 'tn:timeout' },
+        { text: '📝 ' + t('Інструкція', 'Instructions'), callback_data: 'tn:prompt' }
       ],
       [
-        { text: '🌐 Поиск: ' + (settings.internetSearch === true ? 'ВКЛ' : 'ВЫКЛ'), callback_data: 'tn:search', style: settings.internetSearch === true ? 'success' : 'danger' },
-        { text: '🧪 Песочница: ' + (settings.sandbox === true ? 'ВКЛ' : 'ВЫКЛ'), callback_data: 'tn:sandbox', style: settings.sandbox === true ? 'success' : 'danger' }
+        { text: '🌐 ' + t('Пошук: ', 'Search: ') + (settings.internetSearch === true ? 'ON' : 'OFF'), callback_data: 'tn:search', style: settings.internetSearch === true ? 'success' : 'danger' },
+        { text: '🧪 ' + t('Пісочниця: ', 'Sandbox: ') + (settings.sandbox === true ? 'ON' : 'OFF'), callback_data: 'tn:sandbox', style: settings.sandbox === true ? 'success' : 'danger' }
       ],
-      [{ text: '↻ Обновить', callback_data: 'tn:refresh' }]
+      [{ text: '↻ ' + t('Оновити', 'Refresh'), callback_data: 'tn:refresh' }]
     ];
-    if (isBillingAdmin(user.id)) rows.push([{ text: '🛡️ Админ-панель', callback_data: 'admin:home' }]);
+    if (isBillingAdmin(user.id)) rows.push([{ text: '🛡️ ' + t('Адмін-панель', 'Admin panel'), callback_data: 'admin:home' }]);
     const url = getSettingsUrl();
-    if (url) rows.push([{ text: 'Открыть все настройки', web_app: { url } }]);
+    if (url) rows.push([{ text: t('Відкрити всі налаштування', 'Open all settings'), web_app: { url } }]);
     return { inline_keyboard: rows };
   }
 
-  function settingsMainReplyMarkup() {
-    const rows = [[{ text: '↻ Обновить', callback_data: 'tn:refresh' }]];
+  function settingsMainReplyMarkup(user) {
+    const rows = [[{ text: '↻ ' + uiText(user, 'Оновити', 'Refresh'), callback_data: 'tn:refresh' }]];
     const url = getSettingsUrl();
-    if (url) rows.push([{ text: 'Открыть все настройки', web_app: { url } }]);
+    if (url) rows.push([{ text: uiText(user, 'Відкрити всі налаштування', 'Open all settings'), web_app: { url } }]);
     return { inline_keyboard: rows };
   }
 
@@ -744,14 +739,14 @@ function getSettingsUrl() {
           message.chat.id,
           message.message_id,
           settingsRichMessage(user),
-          settingsMainReplyMarkup()
+          settingsMainReplyMarkup(user)
         );
       } else if (isSettingsSelectionView(view)) {
         await editTelegramRichMessage(
           message.chat.id,
           message.message_id,
           settingsSelectionRichMessage(user, view),
-          settingsMainReplyMarkup()
+          settingsMainReplyMarkup(user)
         );
       } else {
         await editTelegramMessage(
@@ -1026,7 +1021,7 @@ function getSettingsUrl() {
           chatId,
           messageId,
           settingsRichMessage(user),
-          settingsMainReplyMarkup()
+          settingsMainReplyMarkup(user)
         );
       } catch {
         // Keep the compact text version and its keyboard if rich messages are unavailable.
