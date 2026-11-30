@@ -246,7 +246,7 @@ test('/KEY deletes the credential message and stores the key without pretending 
   assert.deepEqual(ctx.actions, [{ type: 'delete', chatId: 123456, messageId: 91 }]);
   assert.equal(ctx.providerCalls.length, 0);
   assert.deepEqual(ctx.events.slice(0, 2).map((event) => event.type), ['delete', 'send']);
-  assert.match(ctx.sent[0].text, /Ключ сохранён для провайдера/);
+  assert.match(ctx.sent[0].text, /Ключ збережено для постачальника/);
   assert.match(ctx.sent[0].text, /\/test/);
   assert.equal(ctx.bot.store.getUser(123456).apiKey, 'sk-valid-key');
   const stored = fs.readFileSync(ctx.bot.store.filePath, 'utf8');
@@ -357,10 +357,10 @@ test('/add_chat creates numbered names and /CHAT_EQUIP switches chats case-insen
 test('/chat reports empty state and /chat_equip reports an error with the chat list', async () => {
   const ctx = makeBot();
   await ctx.bot.handleMessage(message('/chat'));
-  assert.match(ctx.sent.at(-1).text, /Чатов пока нет/);
+  assert.match(ctx.sent.at(-1).text, /Чатів поки немає/);
   await ctx.bot.handleMessage(message('/chat_equip missing'));
-  assert.match(ctx.sent.at(-2).text, /не найден/);
-  assert.match(ctx.sent.at(-1).text, /Чатов пока нет/);
+  assert.match(ctx.sent.at(-2).text, /не знайден/);
+  assert.match(ctx.sent.at(-1).text, /Чатів поки немає/);
 });
 
 test('/version identifies the deployed Telegram backend build', async () => {
@@ -378,17 +378,17 @@ test('/model keeps manual ID selection and opens the shared model catalogue with
   assert.equal(user.model, 'openai/gpt-6.2-astra-pro');
   assert.equal(user.modelExplicit, true);
   assert.equal(ctx.providerCalls.length, 0);
-  assert.match(ctx.sent.at(-1).text, /Модель выбрана вручную/);
+  assert.match(ctx.sent.at(-1).text, /Модель вибрано вручну/);
 
   await ctx.bot.handleMessage(message('/model'));
   const prompt = ctx.sent.at(-1);
   assert.equal(ctx.providerCalls.length, 0);
-  assert.match(prompt.text, /общем каталоге/);
+  assert.match(prompt.text, /загальному каталозі/);
   assert.equal(prompt.options.reply_markup.inline_keyboard[0][0].callback_data, 'tn:model');
 
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:model', 123456, prompt.message_id));
   assert.ok(ctx.editedRichMessages.some((item) =>
-    item.richMessage.blocks.some((block) => block.type === 'heading' && block.text === 'Выбор ИИ')));
+    item.richMessage.blocks.some((block) => block.type === 'heading' && block.text === 'Вибір ШІ')));
 });
 
 test('/model can be selected when the model catalogue is unavailable, and /test checks the selected ID', async () => {
@@ -651,7 +651,7 @@ test('missing API key asks the user to call /key and still creates an active cha
 test('/info ends with the requested signature', async () => {
   const ctx = makeBot();
   await ctx.bot.handleMessage(message('/INFO'));
-  assert.ok(ctx.sent.at(-1).text.trimEnd().endsWith('Created tet0r'));
+  assert.ok(ctx.sent.at(-1).text.trimEnd().endsWith('Created by Mr tet0r'));
   assert.ok(ctx.sent.at(-1).text.includes('/start'));
   assert.ok(ctx.sent.at(-1).text.includes('/help'));
 });
@@ -944,11 +944,11 @@ test('Telegram settings command renders a compact rich panel with interactive co
   const ctx = makeBot({ webAppUrl: 'https://example.com/app' });
   await ctx.bot.handleMessage(message('/settings'));
   const sent = ctx.sent.at(-1);
-  assert.match(sent.text, /Настройки TG Nexus/);
-  assert.match(sent.text, /Лимит ответа: 1200 токенов/);
-  assert.match(sent.text, /Время ожидания ответа: 120 секунд/);
+  assert.match(sent.text, /Налаштування TG Nexus/);
+  assert.match(sent.text, /Ліміт відповіді: 1200 токенів/);
+  assert.match(sent.text, /Час очікування відповіді: 120 секунд/);
   assert.match(sent.text, /API: provider\.example\/v1/);
-  assert.match(sent.text, /API-ключ: не добавлен/);
+  assert.match(sent.text, /API-ключ: не додано/);
   assert.doesNotMatch(sent.text, /https:\/\//);
 
   const rows = sent.options.reply_markup.inline_keyboard;
@@ -961,22 +961,22 @@ test('Telegram settings command renders a compact rich panel with interactive co
   assert.equal(rows.flat().find((button) => button.callback_data === 'tn:search').style, 'danger');
   assert.equal(rows.flat().find((button) => button.callback_data === 'tn:sandbox').style, 'danger');
   const webAppButton = rows.flat().find((button) => button.web_app);
-  assert.equal(webAppButton.text, 'Открыть все настройки');
+  assert.equal(webAppButton.text, 'Відкрити всі налаштування');
   assert.equal(webAppButton.web_app.url, 'https://example.com/app?open=settings');
 
   const edited = ctx.editedRichMessages.at(-1);
   assert.ok(edited, 'settings should be upgraded to a rich message');
   assert.equal(edited.replyMarkup.inline_keyboard[0].length, 1);
-  assert.equal(edited.replyMarkup.inline_keyboard[0][0].text, '↻ Обновить');
+  assert.equal(edited.replyMarkup.inline_keyboard[0][0].text, '↻ Оновити');
   assert.equal(edited.replyMarkup.inline_keyboard[0][0].callback_data, 'tn:refresh');
   assert.equal(edited.replyMarkup.inline_keyboard[1].length, 1);
   assert.deepEqual(edited.replyMarkup.inline_keyboard[1][0].web_app, webAppButton.web_app);
   const blocks = edited.richMessage.blocks;
-  assert.ok(blocks.some((block) => block.type === 'heading' && block.text === 'Настройки TG Nexus'));
-  assert.ok(blocks.some((block) => block.type === 'heading' && block.text === 'Подключение'));
+  assert.ok(blocks.some((block) => block.type === 'heading' && block.text === 'Налаштування TG Nexus'));
+  assert.ok(blocks.some((block) => block.type === 'heading' && block.text === 'Підключення'));
   assert.ok(blocks.some((block) => block.type === 'paragraph' && block.text === 'API: provider.example/v1'));
-  assert.ok(blocks.some((block) => block.type === 'heading' && block.text === 'Параметры ответа'));
-  assert.ok(blocks.some((block) => block.type === 'heading' && block.text === 'Инструменты'));
+  assert.ok(blocks.some((block) => block.type === 'heading' && block.text === 'Параметри відповіді'));
+  assert.ok(blocks.some((block) => block.type === 'heading' && block.text === 'Інструменти'));
   const richCallbacks = blocks.filter((block) => block.type === 'buttons')
     .flatMap((block) => block.buttons.map((button) => button.callback_data).filter(Boolean));
   assert.ok(richCallbacks.includes('tn:model'));
@@ -1004,10 +1004,10 @@ test('Telegram settings can edit, apply and reset the AI system prompt', async (
   assert.ok(promptButtons.some((button) => button.callback_data === 'tn:prompt:reset'));
 
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:prompt:edit', userId, 501));
-  assert.match(ctx.editedMessages.at(-1).text, /3900 символов/);
+  assert.match(ctx.editedMessages.at(-1).text, /3900 символів/);
   await ctx.bot.handleMessage(message(prompt, userId, 502));
   assert.equal(ctx.bot.getSyncState(userId).settings.systemPrompt, prompt);
-  assert.match(ctx.sent.at(-1).text, /Инструкция: пользовательская/);
+  assert.match(ctx.sent.at(-1).text, /Інструкція: власна/);
 
   await ctx.bot.handleMessage(message('Проверь пользовательскую инструкцию', userId, 503));
   let request = JSON.parse(ctx.providerCalls.at(-1).request.body);
@@ -1016,7 +1016,7 @@ test('Telegram settings can edit, apply and reset the AI system prompt', async (
 
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:prompt:reset', userId, 504));
   assert.equal(ctx.bot.getSyncState(userId).settings.systemPrompt, 'Ты полезный и дружелюбный ИИ-ассистент. Отвечай ясно и по делу, на языке пользователя.\n\nОтвечай без таблиц и заголовков #. Используй короткие абзацы, простые списки и жирный шрифт только для важного.');
-  assert.match(ctx.editedMessages.at(-1).text, /стандартная инструкция/i);
+  assert.match(ctx.editedMessages.at(-1).text, /стандартну інструкцію/i);
 
   await ctx.bot.handleMessage(message('Проверь стандартную инструкцию', userId, 505));
   request = JSON.parse(ctx.providerCalls.at(-1).request.body);
@@ -1033,10 +1033,10 @@ test('Telegram system prompt input supports cancellation and rejects oversized t
 
   await ctx.bot.handleMessage(message('x'.repeat(3_901), userId, 502));
   assert.equal(ctx.bot.getSyncState(userId).settings.systemPrompt, undefined);
-  assert.match(ctx.sent.at(-1).text, /Инструкция слишком длинная/);
+  assert.match(ctx.sent.at(-1).text, /Інструкція занадто довга/);
 
   await ctx.bot.handleMessage(message('/cancel', userId, 503));
-  assert.match(ctx.sent.at(-1).text, /Ввод инструкции ИИ отменён/);
+  assert.match(ctx.sent.at(-1).text, /Введення інструкції ШІ скасовано/);
   await ctx.bot.handleMessage(message('Обычное сообщение после отмены', userId, 504));
   assert.notEqual(ctx.bot.getSyncState(userId).settings.systemPrompt, 'Обычное сообщение после отмены');
 });
@@ -1062,7 +1062,7 @@ test('pending AI instruction survives a server restart and /cancel only reports 
   await restarted.bot.handleCallbackQuery(callbackQuery('tn:prompt:edit', secondUser, 607));
   const restartedAgain = makeBot({ dir: first.dir });
   await restartedAgain.bot.handleMessage(message('/cancel', secondUser, 608));
-  assert.match(restartedAgain.sent.at(-1).text, /Ввод инструкции ИИ отменён/);
+  assert.match(restartedAgain.sent.at(-1).text, /Введення інструкції ШІ скасовано/);
   assert.equal(restartedAgain.bot.store.getUser(secondUser).pendingSystemPromptInput, undefined);
 
   await restartedAgain.bot.handleMessage(message('/cancel', secondUser, 609));
@@ -1079,11 +1079,11 @@ test('Telegram settings buttons toggle internet search and save the state', asyn
   assert.equal(ctx.bot.getSyncState(123456).settings.internetSearch, true);
   const searchPanel = ctx.editedRichMessages.at(-1).richMessage;
   assert.ok(searchPanel.blocks.some((block) =>
-    block.type === 'paragraph' && /Интернет-поиск: включён/.test(block.text)));
+    block.type === 'paragraph' && /Пошук в інтернеті: увімкнено/.test(block.text)));
   let searchButton = searchPanel.blocks.filter((block) => block.type === 'buttons')
     .flatMap((block) => block.buttons).find((button) => button.callback_data === 'tn:search');
   assert.equal(searchButton.style, 'success');
-  assert.equal(ctx.callbackAnswers.at(-1).text, 'Поиск в интернете включён.');
+  assert.equal(ctx.callbackAnswers.at(-1).text, 'Пошук в інтернеті увімкнено.');
 
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:search'));
   const disabledSearchPanel = ctx.editedRichMessages.at(-1).richMessage;
@@ -1110,7 +1110,7 @@ test('Telegram sandbox switch requires consent, stays offline by default, persis
   assert.equal(initialSandbox.style, 'danger');
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:sandbox', userId, 500));
 
-  assert.match(ctx.editedMessages.at(-1).text, /изолированном iframe/);
+  assert.match(ctx.editedMessages.at(-1).text, /ізольованому iframe/);
   const confirmationButtons = ctx.editedMessages.at(-1).replyMarkup.inline_keyboard.flat();
   assert.ok(confirmationButtons.some((button) => button.callback_data === 'tn:sandbox:confirm'));
   assert.ok(confirmationButtons.some((button) => button.callback_data === 'tn:sandbox:cancel'));
@@ -1129,7 +1129,7 @@ test('Telegram sandbox switch requires consent, stays offline by default, persis
   const sandboxButton = mainPanel.blocks.filter((block) => block.type === 'buttons')
     .flatMap((block) => block.buttons)
     .find((button) => button.callback_data === 'tn:sandbox');
-  assert.match(sandboxButton.text, /Песочница: ВКЛ/);
+  assert.match(sandboxButton.text, /Пісочниця: ON/);
   assert.equal(sandboxButton.style, 'success');
 
   const restarted = makeBot({ dir: ctx.dir });
@@ -1141,13 +1141,13 @@ test('Telegram sandbox switch requires consent, stays offline by default, persis
   settings = restarted.bot.getSyncState(userId).settings;
   assert.equal(settings.sandbox, false);
   assert.equal(settings.sandboxInternet, false);
-  assert.match(restarted.callbackAnswers.at(-1).text, /Песочница отключена/);
+  assert.match(restarted.callbackAnswers.at(-1).text, /Пісочницю вимкнено/);
 
   const offButton = restarted.editedRichMessages.at(-1).richMessage.blocks
     .filter((block) => block.type === 'buttons')
     .flatMap((block) => block.buttons)
     .find((button) => button.callback_data === 'tn:sandbox');
-  assert.match(offButton.text, /Песочница: ВЫКЛ/);
+  assert.match(offButton.text, /Пісочниця: OFF/);
   assert.equal(offButton.style, 'danger');
 });
 
@@ -1161,9 +1161,9 @@ test('Telegram settings token and reasoning menus render as rich selection cards
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:tokens'));
   const tokenPanel = ctx.editedRichMessages.at(-1).richMessage;
   assert.ok(tokenPanel.blocks.some((block) =>
-    block.type === 'heading' && block.text === 'Настройки TG Nexus'));
+    block.type === 'heading' && block.text === 'Налаштування TG Nexus'));
   assert.ok(tokenPanel.blocks.some((block) =>
-    block.type === 'paragraph' && block.text.replace(/\s/g, '').includes('Текущеезначение:1200токенов')));
+    block.type === 'paragraph' && block.text.replace(/\s/g, '').includes('Поточнезначення:1200токенів')));
   const tokenButtons = tokenPanel.blocks.filter((block) => block.type === 'buttons')
     .flatMap((block) => block.buttons);
   assert.equal(tokenButtons.find((button) => button.callback_data === 'tn:t:1200').style, 'success');
@@ -1174,7 +1174,7 @@ test('Telegram settings token and reasoning menus render as rich selection cards
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:reason', 123456, 501));
   const reasoningSelection = ctx.editedRichMessages.at(-1).richMessage;
   assert.ok(reasoningSelection.blocks.some((block) =>
-    block.type === 'paragraph' && /Текущее значение: Авто/.test(block.text)));
+    block.type === 'paragraph' && /Поточне значення: Авто/.test(block.text)));
   const reasoningButtons = reasoningSelection.blocks.filter((block) => block.type === 'buttons')
     .flatMap((block) => block.buttons);
   assert.equal(reasoningButtons.find((button) => button.callback_data === 'tn:r:auto').style, 'success');
@@ -1183,7 +1183,7 @@ test('Telegram settings token and reasoning menus render as rich selection cards
   assert.equal(ctx.bot.getSyncState(123456).settings.reasoning, 'high');
   const reasoningPanel = ctx.editedRichMessages.at(-1).richMessage;
   assert.ok(reasoningPanel.blocks.some((block) =>
-    block.type === 'paragraph' && /Рассуждения: Высокий/.test(block.text)));
+    block.type === 'paragraph' && /Міркування: Високий/.test(block.text)));
 });
 
 test('Telegram provider chooser renders providers inside the rich settings card', async () => {
@@ -1193,11 +1193,11 @@ test('Telegram provider chooser renders providers inside the rich settings card'
 
   const panel = ctx.editedRichMessages.at(-1).richMessage;
   assert.ok(panel.blocks.some((block) =>
-    block.type === 'heading' && block.text === 'Настройки TG Nexus'));
+    block.type === 'heading' && block.text === 'Налаштування TG Nexus'));
   assert.ok(panel.blocks.some((block) =>
-    block.type === 'heading' && block.text === 'Подключение'));
+    block.type === 'heading' && block.text === 'Підключення'));
   assert.ok(panel.blocks.some((block) =>
-    block.type === 'paragraph' && /Страница 1 из/.test(block.text)));
+    block.type === 'paragraph' && /Сторінка 1 із/.test(block.text)));
 
   const buttons = panel.blocks.filter((block) => block.type === 'buttons')
     .flatMap((block) => block.buttons);
@@ -1215,11 +1215,11 @@ test('Telegram timeout setting selects and persists the provider response wait',
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:timeout'));
   const timeoutSelectionPanel = ctx.editedRichMessages.at(-1).richMessage;
   assert.ok(timeoutSelectionPanel.blocks.some((block) =>
-    block.type === 'heading' && block.text === 'Настройки TG Nexus'));
+    block.type === 'heading' && block.text === 'Налаштування TG Nexus'));
   assert.ok(timeoutSelectionPanel.blocks.some((block) =>
-    block.type === 'heading' && block.text === 'Параметры ответа'));
+    block.type === 'heading' && block.text === 'Параметри відповіді'));
   assert.ok(timeoutSelectionPanel.blocks.some((block) =>
-    block.type === 'paragraph' && /Текущее значение: 120 секунд/.test(block.text)));
+    block.type === 'paragraph' && /Поточне значення: 120 секунд/.test(block.text)));
   const timeoutButtons = timeoutSelectionPanel.blocks
     .filter((block) => block.type === 'buttons')
     .flatMap((block) => block.buttons);
@@ -1251,7 +1251,7 @@ test('model catalogue offers safe key entry when the encrypted store has no prov
   await first.bot.handleCallbackQuery(callbackQuery('tn:model', userId, 871));
 
   let view = first.editedRichMessages.at(-1).richMessage;
-  assert.ok(view.blocks.some((block) => block.type === 'heading' && block.text === 'Выбор ИИ'));
+  assert.ok(view.blocks.some((block) => block.type === 'heading' && block.text === 'Вибір ШІ'));
   assert.ok(view.blocks.some((block) => block.type === 'buttons' &&
     block.buttons.some((button) => button.callback_data === 'mc:key')));
   assert.equal(first.providerCalls.length, 0);
@@ -1340,7 +1340,7 @@ test('/model opens the catalogue prompt even when the provider key is missing', 
   const ctx = makeBot();
   await ctx.bot.handleMessage(message('/model'));
   const sent = ctx.sent.at(-1);
-  assert.match(sent.text, /общем каталоге/);
+  assert.match(sent.text, /загальному каталозі/);
   assert.equal(sent.options.reply_markup.inline_keyboard[0][0].callback_data, 'tn:model');
   assert.equal(ctx.providerCalls.length, 0);
 });
@@ -1384,7 +1384,7 @@ test('model catalogue sends valid Bot API 10.3 rich-message blocks and in-messag
     item.method === 'editMessageText' && item.payload.rich_message);
   assert.ok(edit, 'catalogue should be sent through editMessageText.rich_message');
   assert.ok(edit.payload.rich_message.blocks.some((block) =>
-    block.type === 'heading' && block.text === 'Выбор ИИ'));
+    block.type === 'heading' && block.text === 'Вибір ШІ'));
   const buttonRows = edit.payload.rich_message.blocks.filter((block) => block.type === 'buttons');
   assert.ok(buttonRows.length >= 2);
   assert.ok(buttonRows.some((block) =>
@@ -1427,7 +1427,7 @@ test('/provider switches endpoint and clears a key and model from the previous p
   assert.equal(updated.apiKey, '');
   assert.equal(updated.model, '');
   assert.equal(updated.chats[0].model, '');
-  assert.match(ctx.sent.at(-1).text, /Старый ключ сброшен/);
+  assert.match(ctx.sent.at(-1).text, /Старий ключ скинуто/);
 });
 
 test('provider settings card pages through the catalog and changes endpoint', async () => {
@@ -1436,7 +1436,7 @@ test('provider settings card pages through the catalog and changes endpoint', as
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:providers:0'));
   const selection = ctx.editedRichMessages.at(-1).richMessage;
   assert.ok(selection.blocks.some((block) =>
-    block.type === 'paragraph' && /Выберите API-провайдера/.test(block.text)));
+    block.type === 'paragraph' && /Оберіть API-постачальника/.test(block.text)));
   const buttons = selection.blocks.filter((block) => block.type === 'buttons')
     .flatMap((block) => block.buttons);
   assert.ok(buttons.some((button) => button.callback_data === 'tn:provider:openrouter'));
@@ -1446,7 +1446,7 @@ test('provider settings card pages through the catalog and changes endpoint', as
   assert.equal(user.apiKey, '');
   const providerPanel = ctx.editedRichMessages.at(-1).richMessage;
   assert.ok(providerPanel.blocks.some((block) =>
-    block.type === 'paragraph' && /Провайдер: Groq/.test(block.text)));
+    block.type === 'paragraph' && /Постачальник: Groq/.test(block.text)));
 });
 
 
@@ -1457,14 +1457,14 @@ test('/key refuses a recognizable key from a different provider without storing 
   await ctx.bot.handleMessage(message('/key ' + key));
 
   assert.equal(ctx.bot.store.getUser(123456).apiKey, '');
-  assert.match(ctx.sent.at(-1).text, /похож на ключ OpenRouter/i);
+  assert.match(ctx.sent.at(-1).text, /схожий на ключ OpenRouter/i);
   assert.ok(ctx.sent.at(-1).text.includes('/provider openrouter'));
   assert.equal(ctx.sent.at(-1).text.includes(key), false);
 
   await ctx.bot.handleMessage(message('/provider openrouter'));
   await ctx.bot.handleMessage(message('/key ' + key));
   assert.equal(ctx.bot.store.getUser(123456).apiKey, key);
-  assert.match(ctx.sent.at(-1).text, /Ключ сохранён для провайдера OpenRouter/);
+  assert.match(ctx.sent.at(-1).text, /Ключ збережено для постачальника OpenRouter/);
 });
 
 test('AQ Google AI Studio keys are recognized and accepted only for Gemini', async () => {
@@ -1480,7 +1480,7 @@ test('AQ Google AI Studio keys are recognized and accepted only for Gemini', asy
   await ctx.bot.handleMessage(message('/provider gemini'));
   await ctx.bot.handleMessage(message('/key ' + googleKey));
   assert.equal(ctx.bot.store.getUser(123456).apiKey, googleKey);
-  assert.match(ctx.sent.at(-1).text, /Ключ сохранён для провайдера Google Gemini/i);
+  assert.match(ctx.sent.at(-1).text, /Ключ збережено для постачальника Google Gemini/i);
 });
 
 test('/test sends AQ Gemini keys through x-goog-api-key instead of Bearer', async () => {
@@ -1860,7 +1860,7 @@ test('model catalogue search uses ForceReply and does not forward the search phr
   await ctx.bot.handleMessage(reply);
 
   const result = ctx.editedRichMessages.at(-1).richMessage;
-  assert.ok(result.blocks.some((block) => block.type === 'heading' && block.text === 'Модели'));
+  assert.ok(result.blocks.some((block) => block.type === 'heading' && block.text === 'Моделі'));
   assert.ok(result.blocks.some((block) => block.type === 'buttons' &&
     block.buttons.some((button) => button.text.includes('Model B'))));
   assert.equal(ctx.bot.store.getUser(123456).chats.length, 0);
@@ -1897,7 +1897,7 @@ test('model catalogue search prompt and small view state survive a backend resta
   await restarted.bot.handleMessage(reply);
 
   const result = restarted.editedRichMessages.at(-1).richMessage;
-  assert.ok(result.blocks.some((block) => block.type === 'heading' && block.text === 'Модели'));
+  assert.ok(result.blocks.some((block) => block.type === 'heading' && block.text === 'Моделі'));
   assert.ok(result.blocks.some((block) => block.type === 'buttons' &&
     block.buttons.some((button) => button.text.includes('Model B'))));
   const afterRestart = restarted.bot.store.getUser(userId);
@@ -2608,7 +2608,7 @@ test('Free plan settings are capped and PRO-only Telegram callbacks are blocked'
   const sentBefore = ctx.sent.length;
   for (const [index, data] of premiumCallbacks.entries()) {
     await ctx.bot.handleCallbackQuery(callbackQuery(data, userId, 712 + index));
-    assert.match(ctx.callbackAnswers.at(-1).text, /Купите TG Nexus PRO/i, data);
+    assert.match(ctx.callbackAnswers.at(-1).text, /Придбайте TG Nexus PRO/i, data);
     assert.equal(ctx.sent.length, sentBefore, data + ' must not send a new chat message');
     assert.deepEqual(ctx.bot.store.getUser(userId).settings, rawSettingsBefore, data + ' must not mutate settings');
   }
@@ -2642,7 +2642,7 @@ test('PRO trial and administrators keep all features', async () => {
   assert.equal(updatedTrial.settings.requestTimeoutSeconds, 7_200);
   assert.equal(updatedTrial.settings.internetSearch, true);
   assert.equal(updatedTrial.settings.sandbox, true);
-  assert.doesNotMatch(ctx.callbackAnswers.at(-1).text, /Купите TG Nexus PRO/i);
+  assert.doesNotMatch(ctx.callbackAnswers.at(-1).text, /Придбайте TG Nexus PRO/i);
 
   const adminState = ctx.bot.getSyncState(654988);
   assert.equal(adminState.plan.tier, 'pro');
