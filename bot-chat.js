@@ -4296,7 +4296,13 @@ async function handlePromoListCommand(chatId, userId) {
         }
         const seconds = Number(text);
         if (!Number.isSafeInteger(seconds) || seconds < 10 || seconds > maxTimeout) {
-          await sendText(chatId, 'Значение должно быть от 10 до ' + maxTimeout + ' секунд. Текущее значение не изменено.');
+          await sendText(chatId, t(
+            'Значення має бути від 10 до ',
+            'The value must be between 10 and '
+          ) + maxTimeout + t(
+            ' секунд. Поточне значення не змінено.',
+            ' seconds. The current setting was not changed.'
+          ));
           return true;
         }
         const previous = user.settings || {};
