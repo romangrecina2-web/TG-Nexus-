@@ -43,6 +43,10 @@ const BOT_COMMANDS = [
   { command: 'cancel', description: 'Отменить текущий ввод настройки' }
 ];
 
+function uiText(user, ukrainian, english) {
+  return user && user.language === 'en' ? english : ukrainian;
+}
+
 function parseEncryptionKey(value) {
   const raw = String(value || '').trim();
   if (/^[a-f0-9]{64}$/i.test(raw)) return Buffer.from(raw, 'hex');
