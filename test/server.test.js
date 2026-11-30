@@ -481,11 +481,11 @@ test('sync endpoint blocks browser origins outside the configured Mini App origi
 });
 
 
-test('/start embeds document and consent buttons inside one Rich Message', async () => {
+test('/start asks for a language before showing the agreement', async () => {
   const user = {};
   const sent = [];
   const bot = {
-    store: { enabled: true, getUser: () => user },
+    store: { enabled: true, getUser: () => user, save() {} },
     async sendRichMessage(chatId, richMessage) { sent.push({ chatId, richMessage }); }
   };
   await processTelegramUpdate({
@@ -499,35 +499,59 @@ test('/start embeds document and consent buttons inside one Rich Message', async
 
   assert.equal(sent.length, 1);
   const blocks = sent[0].richMessage.blocks;
-  assert.equal(blocks[0].text, 'Welcome to TG Nexus!');
-  const buttonRows = blocks.filter((block) => block.type === 'buttons');
-  assert.deepEqual(buttonRows[0].buttons.map((button) => button.text), [
-    'Terms of Service',
-    'Privacy Policy'
+  assert.equal(blocks[0].text, 'TG Nexus language');
+  const buttons = blocks.filter((block) => block.type === 'buttons')[0].buttons;
+  assert.deepEqual(buttons.map((button) => button.callback_data), [
+    'language:set:en',
+    'language:set:uk'
   ]);
-  assert.match(buttonRows[0].buttons[0].url, /terms\.html$/);
-  assert.match(buttonRows[0].buttons[1].url, /privacy\.html$/);
-  assert.equal(buttonRows[1].buttons[0].callback_data, 'terms:accept:2026-11-26-v2');
-  assert.equal(buttonRows[1].buttons[0].style, 'success');
-  assert.equal(buttonRows[2].buttons[0].callback_data, 'terms:decline:2026-11-26-v2');
-  assert.equal(buttonRows[2].buttons[0].style, 'danger');
-  assert.equal(blocks.find((block) => block.type === 'footer').text, 'Created by Mr tet0r');
-  const support = blocks.find((block) => block.type === 'paragraph' &&
-    Array.isArray(block.text) && block.text.some((part) => part && part.url));
-  assert.equal(support.text.find((part) => part && part.url).url, 'https://t.me/TG_Nexus_official');
+  assert.equal(user.language, undefined);
+});
+
+test('language selection is persisted and opens the Ukrainian agreement', async () => {
+  const user = {};
+  const sent = [];
+  let saves = 0;
+  const bot = {
+    store: {
+      enabled: true,
+      getUser: () => user,
+      save() { saves += 1; }
+    },
+    async sendRichMessage(chatId, richMessage) { sent.push({ chatId, richMessage }); }
+  };
+  await processTelegramUpdate({
+    callback_query: {
+      id: 'language-uk',
+      data: 'language:set:uk',
+      from: { id: 123456, is_bot: false },
+      message: { message_id: 91, chat: { id: 123456, type: 'private' } }
+    }
+  }, bot);
+
+  assert.equal(user.language, 'uk');
+  assert.equal(saves, 1);
+  assert.equal(sent.length, 1);
+  const blocks = sent[0].richMessage.blocks;
+  assert.equal(blocks[0].text, 'Вітаємо в TG Nexus!');
+  const buttons = blocks.filter((block) => block.type === 'buttons');
+  assert.match(buttons[0].buttons[0].url, /terms\.html\?lang=uk$/);
+  assert.match(buttons[0].buttons[1].url, /privacy\.html\?lang=uk$/);
+  assert.equal(buttons[1].buttons[0].callback_data, 'terms:accept:2026-11-26-v2');
+  assert.equal(buttons[2].buttons[0].callback_data, 'terms:decline:2026-11-26-v2');
 });
 
 test('private bot messages remain blocked until the current terms version is accepted', async () => {
-  const user = {};
+  const user = { language: 'en' };
   const sent = [];
   const handled = [];
   const bot = {
-    store: { enabled: true, getUser: () => user },
+    store: { enabled: true, getUser: () => user, save() {} },
     async sendMessage(chatId, text, options) { sent.push({ chatId, text, options }); },
     async handleMessage(message) { handled.push(message); }
   };
   const message = {
-    message_id: 91,
+    message_id: 92,
     text: 'Hello',
     chat: { id: 123456, type: 'private' },
     from: { id: 123456, is_bot: false }
@@ -539,18 +563,17 @@ test('private bot messages remain blocked until the current terms version is acc
   assert.match(sent[0].text, /Terms of Service/);
 
   user.termsAcceptedVersion = '2026-11-26-v2';
-  await processTelegramUpdate({ message: { ...message, message_id: 92 } }, bot);
+  await processTelegramUpdate({ message: { ...message, message_id: 93 } }, bot);
   assert.equal(handled.length, 1);
 });
 
-
-test('unaccepted users are shown the agreement instead of opening old settings callbacks', async () => {
+test('unaccepted users are shown the language selector instead of opening settings callbacks', async () => {
   const user = {};
   const sent = [];
   const handled = [];
   const bot = {
-    store: { enabled: true, getUser: () => user },
-    async sendMessage(chatId, text, options) { sent.push({ chatId, text, options }); },
+    store: { enabled: true, getUser: () => user, save() {} },
+    async sendRichMessage(chatId, richMessage) { sent.push({ chatId, richMessage }); },
     async handleCallbackQuery(query) { handled.push(query); }
   };
   await processTelegramUpdate({
@@ -563,20 +586,37 @@ test('unaccepted users are shown the agreement instead of opening old settings c
   }, bot);
   assert.equal(handled.length, 0);
   assert.equal(sent.length, 1);
-  assert.match(sent[0].text, /Terms of Service/);
+  assert.equal(sent[0].richMessage.blocks[0].text, 'TG Nexus language');
 });
 
-test('terms acceptance callbacks are allowed before consent is recorded', async () => {
-  const handled = [];
+test('terms acceptance callback saves consent and shows the localized welcome', async () => {
+  const user = { language: 'uk' };
+  const sent = [];
+  let saves = 0;
+  let trials = 0;
   const bot = {
-    async handleCallbackQuery(query) { handled.push(query); }
+    store: {
+      enabled: true,
+      getUser: () => user,
+      save() { saves += 1; }
+    },
+    async sendRichMessage(chatId, richMessage) { sent.push({ chatId, richMessage }); },
+    async ensureTrial(userId) { assert.equal(userId, 123456); trials += 1; }
   };
-  const query = {
-    id: 'terms-accept',
-    data: 'terms:accept:2026-11-26-v2',
-    from: { id: 123456 },
-    message: { message_id: 11, chat: { id: 123456, type: 'private' } }
-  };
-  await processTelegramUpdate({ callback_query: query }, bot);
-  assert.deepEqual(handled, [query]);
+  await processTelegramUpdate({
+    callback_query: {
+      id: 'terms-accept',
+      data: 'terms:accept:2026-11-26-v2',
+      from: { id: 123456, is_bot: false },
+      message: { message_id: 11, chat: { id: 123456, type: 'private' } }
+    }
+  }, bot);
+
+  assert.equal(user.termsAcceptedVersion, '2026-11-26-v2');
+  assert.ok(user.termsAcceptedAt);
+  assert.equal(saves, 1);
+  assert.equal(trials, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].richMessage.blocks[0].text, 'З поверненням до TG Nexus!');
 });
+
