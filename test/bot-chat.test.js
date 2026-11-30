@@ -359,7 +359,7 @@ test('/chat reports empty state and /chat_equip reports an error with the chat l
   await ctx.bot.handleMessage(message('/chat'));
   assert.match(ctx.sent.at(-1).text, /Чатів поки немає/);
   await ctx.bot.handleMessage(message('/chat_equip missing'));
-  assert.match(ctx.sent.at(-2).text, /не знайден/);
+  assert.match(ctx.sent.at(-2).text, /не знайдено/);
   assert.match(ctx.sent.at(-1).text, /Чатів поки немає/);
 });
 
@@ -1016,7 +1016,7 @@ test('Telegram settings can edit, apply and reset the AI system prompt', async (
 
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:prompt:reset', userId, 504));
   assert.equal(ctx.bot.getSyncState(userId).settings.systemPrompt, 'Ты полезный и дружелюбный ИИ-ассистент. Отвечай ясно и по делу, на языке пользователя.\n\nОтвечай без таблиц и заголовков #. Используй короткие абзацы, простые списки и жирный шрифт только для важного.');
-  assert.match(ctx.editedMessages.at(-1).text, /стандартну інструкцію/i);
+  assert.match(ctx.editedMessages.at(-1).text, /стандартна інструкція/i);
 
   await ctx.bot.handleMessage(message('Проверь стандартную инструкцию', userId, 505));
   request = JSON.parse(ctx.providerCalls.at(-1).request.body);
@@ -1066,7 +1066,7 @@ test('pending AI instruction survives a server restart and /cancel only reports 
   assert.equal(restartedAgain.bot.store.getUser(secondUser).pendingSystemPromptInput, undefined);
 
   await restartedAgain.bot.handleMessage(message('/cancel', secondUser, 609));
-  assert.match(restartedAgain.sent.at(-1).text, /Сейчас нет активного ввода настройки/);
+  assert.match(restartedAgain.sent.at(-1).text, /Наразі немає активного введення налаштувань/);
 });
 
 test('Telegram settings buttons toggle internet search and save the state', async () => {
@@ -1234,7 +1234,7 @@ test('Telegram timeout setting selects and persists the provider response wait',
     block.type === 'paragraph' && /Тайм-аут: 300 с/.test(block.text)));
 
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:timeout:custom', 123456, 502));
-  assert.match(ctx.editedMessages.at(-1).text, /от 10 до 7200/);
+  assert.match(ctx.editedMessages.at(-1).text, /від 10 до 7200/);
   await ctx.bot.handleMessage(message('7201', 123456, 503));
   assert.equal(ctx.bot.getSyncState(123456).settings.requestTimeoutSeconds, 300);
   assert.match(ctx.sent.at(-1).text, /от 10 до 7200 секунд/);
