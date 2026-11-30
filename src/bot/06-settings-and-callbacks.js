@@ -727,7 +727,8 @@ function getSettingsUrl() {
   }
 
 
-  async function renderSettingsCallback(query, user, view = 'main', answerText = '') {\n    const t = (uk, en) => uiText(user, uk, en);
+  async function renderSettingsCallback(query, user, view = 'main', answerText = '') {
+    const t = (uk, en) => uiText(user, uk, en);
     const message = query && query.message;
     if (!message || !message.chat || !Number.isSafeInteger(Number(message.message_id))) {
       await safeAnswerCallback(query.id, t('Повідомлення налаштувань недоступне. Надішліть /settings ще раз.', 'The settings message is unavailable. Send /settings again.'));
