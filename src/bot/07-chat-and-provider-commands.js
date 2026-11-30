@@ -14,7 +14,7 @@
       const match = String(chat.title || '').match(/^Чат\s+(\d+)$/i);
       if (match) max = Math.max(max, Number(match[1]));
     });
-    return 'Чат ' + (max + 1);
+    return uiText(user, 'Чат ', 'Chat ') + (max + 1);
   }
 
   function createChat(user, title) {
@@ -38,22 +38,25 @@
   }
 
   function chatListText(user) {
-    if (!user.chats.length) return 'Чатов пока нет. Создайте первый командой /add_chat.';
-    const lines = ['Ваши чаты:'];
+    const t = (uk, en) => uiText(user, uk, en);
+    if (!user.chats.length) return t('Чатів поки немає. Створіть перший командою /add_chat.', 'There are no chats yet. Create the first one with /add_chat.');
+    const lines = [t('Ваші чати:', 'Your chats:')];
     user.chats.forEach((chat, index) => {
-      const active = chat.id === user.activeChatId ? ' ← активный' : '';
+      const active = chat.id === user.activeChatId ? t(' ← активний', ' ← active') : '';
       lines.push((index + 1) + '. ' + chat.title + active);
     });
     return lines.join('\n');
   }
 
-  async function sendModelList(chatId, models, activeModel) {
+  async function sendModelList(chatId, models, activeModel, user = {}) {
+    const t = (uk, en) => uiText(user, uk, en);
     const unique = [...new Set(models)];
     if (!unique.length) {
-      await sendText(chatId, 'Провайдер не вернул список моделей. Проверьте настройки API.');
+      await sendText(chatId, t('Постачальник не повернув список моделей. Перевірте налаштування API.', 'The provider returned no model list. Check your API settings.'));
       return;
     }
-    const header = 'Текущая модель: ' + activeModel + '\nДоступные модели (' + unique.length + '):\n';
+    const header = t('Поточна модель: ', 'Current model: ') + activeModel + '\n' +
+      t('Доступні моделі', 'Available models') + ' (' + unique.length + '):\n';
     await sendText(chatId, header + unique.map((model) => '• ' + model).join('\n'));
   }
 
@@ -136,11 +139,11 @@
     try { await deleteTelegramMessage(message.chat.id, message.message_id); } catch {}
 
     if (!args || /\s/.test(args) || args.length > 2_048) {
-      await sendText(message.chat.id, 'Использование: /key ваш_API_ключ');
+      await sendText(message.chat.id, uiText(user, 'Використання: /key ваш_API_ключ', 'Usage: /key your_API_key'));
       return;
     }
     if (!store.enabled) {
-      await sendText(message.chat.id, 'Безопасное хранилище не настроено на сервере. Обратитесь к администратору.');
+      await sendText(message.chat.id, uiText(user, 'Захищене сховище не налаштовано на сервері. Зверніться до адміністратора.', 'Secure storage is not configured on the server. Contact the administrator.'));
       return;
     }
 
@@ -151,10 +154,12 @@
       if (inferredProviderId && selectedProfile && inferredProviderId !== selectedProfile.id) {
         const inferredProvider = findProviderById(inferredProviderId);
         await sendText(message.chat.id,
-          'Ключ по формату похож на ключ ' + (inferredProvider ? inferredProvider.name : inferredProviderId) +
-          ', но сейчас выбран ' + currentProviderName(user) +
-          '. Ключ не сохранён и не отправлен. Переключите провайдера командой /provider ' +
-          inferredProviderId + ', затем повторите /key.');
+          uiText(user,
+          'За форматом ключ схожий на ключ ',
+          'This key format looks like a key for ') + (inferredProvider ? inferredProvider.name : inferredProviderId) +
+          uiText(user, ', але зараз вибрано ', ', but the selected provider is ') + currentProviderName(user) +
+          uiText(user, '. Ключ не збережено й не надіслано. Перемкніть постачальника командою /provider ', '. The key was not saved or sent. Switch providers with /provider ') +
+          inferredProviderId + uiText(user, ', а потім повторіть /key.', ', then retry /key.'));
         return;
       }
       const previousKey = user.apiKey;
@@ -166,10 +171,10 @@
         throw error;
       }
       await sendText(message.chat.id,
-        'Ключ сохранён для провайдера ' + currentProviderName(user) + '.\n' +
-        'Это ещё не проверка доступа: выполните /test после выбора модели.');
+        uiText(user, 'Ключ збережено для постачальника ', 'API key saved for ') + currentProviderName(user) + '.\n' +
+        uiText(user, 'Це ще не перевірка доступу: виконайте /test після вибору моделі.', 'This does not verify access yet. Run /test after selecting a model.'));
     } catch {
-      await sendText(message.chat.id, 'Не удалось безопасно сохранить ключ. Обратитесь к администратору.');
+      await sendText(message.chat.id, uiText(user, 'Не вдалося безпечно зберегти ключ. Зверніться до адміністратора.', 'Could not save the key securely. Contact the administrator.'));
     }
   }
 
@@ -191,17 +196,17 @@
     const provider = findProviderById(normalized) ||
       PROVIDER_CATALOG.find((item) => item.name.toLowerCase() === normalized) || null;
     if (!provider) {
-      await sendText(message.chat.id, 'Провайдер не найден. Используйте /provider, чтобы увидеть поддерживаемые варианты.');
+      await sendText(message.chat.id, uiText(user, 'Постачальника не знайдено. Використайте /provider, щоб побачити підтримувані варіанти.', 'Provider not found. Use /provider to view supported options.'));
       return;
     }
     const result = changeProvider(user, provider.id);
     if (!result.ok) {
-      await sendText(message.chat.id, 'Не удалось переключить провайдера. Проверьте настройки и повторите.');
+      await sendText(message.chat.id, uiText(user, 'Не вдалося перемкнути постачальника. Перевірте налаштування та спробуйте ще раз.', 'Could not switch providers. Check your settings and try again.'));
       return;
     }
     await sendText(message.chat.id, result.changed
-      ? 'Провайдер изменён: ' + provider.name + '.\nСтарый ключ сброшен, чтобы не отправлять его другому сервису.\nТеперь выполните /key [ключ], затем выберите модель командой /model.'
-      : provider.name + ' уже выбран. Проверьте или добавьте ключ командой /key, а модель — командой /model.');
+      ? uiText(user, 'Постачальника змінено: ', 'Provider changed: ') + provider.name + uiText(user, '.\nСтарий ключ скинуто, щоб не надсилати його іншому сервісу.\nТепер виконайте /key [ключ], а потім виберіть модель командою /model.', '.\nThe previous key was cleared so it cannot be sent to another service.\nNow run /key [key], then select a model with /model.')
+      : provider.name + uiText(user, ' уже вибрано. Перевірте або додайте ключ командою /key, а модель — командою /model.', ' is already selected. Check or add a key with /key and choose a model with /model.'));
   }
 
   async function handleModelCommand(message, user, args) {
@@ -211,7 +216,7 @@
     if (args) {
       const manualModel = String(args).trim();
       if (!manualModel || manualModel.length > 256 || /\s/.test(manualModel)) {
-        await sendText(message.chat.id, 'Укажите один ID модели без пробелов: /model [ID модели].');
+        await sendText(message.chat.id, uiText(user, 'Вкажіть один ID моделі без пробілів: /model [ID моделі].', 'Provide one model ID without spaces: /model [model ID].'));
         return;
       }
 
@@ -225,18 +230,17 @@
       }
       store.save();
       await sendText(message.chat.id,
-        'Модель выбрана вручную: ' + manualModel + '.\n' +
-        'Теперь выполните /test, чтобы проверить доступ и совместимость.');
+        uiText(user, 'Модель вибрано вручну: ', 'Model selected manually: ') + manualModel + '.\n' +
+        uiText(user, 'Тепер виконайте /test, щоб перевірити доступ і сумісність.', 'Now run /test to verify access and compatibility.'));
       return;
     }
 
     await sendTelegramMessage(message.chat.id,
-      'Выбор модели теперь находится в общем каталоге. Откройте его кнопкой ниже. ' +
-      'Для ручного выбора по ID используйте /model [ID модели].',
+      uiText(user, 'Вибір моделі тепер доступний у загальному каталозі. Відкрийте його кнопкою нижче. Для ручного вибору за ID використовуйте /model [ID моделі].', 'Model selection is now available in the shared catalogue. Open it using the button below. To select a model by ID, use /model [model ID].'),
       {
         reply_markup: {
           inline_keyboard: [[
-            { text: 'Открыть каталог моделей', callback_data: 'tn:model' }
+            { text: uiText(user, 'Відкрити каталог моделей', 'Open model catalogue'), callback_data: 'tn:model' }
           ]]
         }
       });
