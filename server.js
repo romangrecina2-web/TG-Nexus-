@@ -374,12 +374,21 @@ async function sendRichOrText(targetBot, chatId, richMessage, text, options = {}
   }
 }
 
-async function answerTelegramCallback(query, text) {
+async function answerTelegramCallback(query, text, targetBot) {
   if (!query || typeof query.id !== 'string') return;
+  const safeText = String(text || '').slice(0, 180);
+  if (targetBot && typeof targetBot.answerCallbackQuery === 'function') {
+    try {
+      await targetBot.answerCallbackQuery(query.id, safeText);
+      return;
+    } catch {
+      // Fall through to Telegram's API if a test or adapter callback fails.
+    }
+  }
   try {
     await telegramApi('answerCallbackQuery', {
       callback_query_id: query.id,
-      text: String(text || '').slice(0, 180)
+      text: safeText
     });
   } catch {
     // Callback acknowledgements must not prevent the actual state transition.
@@ -604,23 +613,23 @@ async function handleLanguageCallback(query, targetBot) {
   const userId = query.from && query.from.id;
   if (!message || !message.chat || message.chat.type !== 'private' ||
       userId == null || Number(message.chat.id) !== Number(userId)) {
-    await answerTelegramCallback(query, 'Please use language settings in your private chat.');
+    await answerTelegramCallback(query, 'Please use language settings in your private chat.', targetBot);
     return true;
   }
   if (data === 'language:choose') {
     const language = getUserLanguage(targetBot, userId);
-    await answerTelegramCallback(query, language === 'uk' ? 'Оберіть мову.' : 'Choose a language.');
+    await answerTelegramCallback(query, language === 'uk' ? 'Оберіть мову.' : 'Choose a language.', targetBot);
     await sendLanguagePicker(message.chat.id, targetBot, language);
     return true;
   }
   const match = data.match(/^language:set:(en|uk)$/);
   if (!match) {
-    await answerTelegramCallback(query, 'This language button is no longer valid. Send /start again.');
+    await answerTelegramCallback(query, 'This language button is no longer valid. Send /start again.', targetBot);
     return true;
   }
   const user = getUserRecord(targetBot, userId);
   if (!user || !targetBot.store || typeof targetBot.store.save !== 'function') {
-    await answerTelegramCallback(query, 'Secure storage is unavailable. Please try again later.');
+    await answerTelegramCallback(query, 'Secure storage is unavailable. Please try again later.', targetBot);
     return true;
   }
   const previousLanguage = user.language;
@@ -636,7 +645,7 @@ async function handleLanguageCallback(query, targetBot) {
     return true;
   }
   const language = match[1];
-  await answerTelegramCallback(query, language === 'uk' ? 'Мову збережено.' : 'Language saved.');
+  await answerTelegramCallback(query, language === 'uk' ? 'Мову збережено.' : 'Language saved.', targetBot);
   if (user.termsAcceptedVersion === TERMS_VERSION) {
     await sendWelcome(message, targetBot, language);
   } else {
@@ -652,7 +661,7 @@ async function handleTermsCallback(query, targetBot) {
   const message = query.message;
   const userId = query.from && query.from.id;
   if (!match || match[2] !== TERMS_VERSION) {
-    await answerTelegramCallback(query, 'This consent button is outdated. Send /start to get the current version.');
+    await answerTelegramCallback(query, 'This consent button is outdated. Send /start to get the current version.', targetBot);
     if (message && message.chat) {
       await handleStart({ chat: message.chat, from: query.from }, targetBot);
     }
@@ -660,14 +669,19 @@ async function handleTermsCallback(query, targetBot) {
   }
   if (!message || !message.chat || message.chat.type !== 'private' ||
       userId == null || Number(message.chat.id) !== Number(userId)) {
-    await answerTelegramCallback(query, 'Please accept the terms in your private chat.');
+    await answerTelegramCallback(query, 'Please accept the terms in your private chat.', targetBot);
     return true;
   }
   const user = getUserRecord(targetBot, userId);
-  const language = user && user.language === 'uk' ? 'uk' : 'en';
+  if (!user || !['en', 'uk'].includes(user.language)) {
+    await answerTelegramCallback(query, 'Choose a language before accepting the terms.', targetBot);
+    await sendLanguagePicker(message.chat.id, targetBot);
+    return true;
+  }
+  const language = user.language;
   const uk = language === 'uk';
   if (match[1] === 'decline') {
-    await answerTelegramCallback(query, uk ? 'Ви відхилили умови.' : 'You declined the current terms.');
+    await answerTelegramCallback(query, uk ? 'Ви відхилили умови.' : 'You declined the current terms.', targetBot);
     const text = uk
       ? 'Доступ до TG Nexus не надано, оскільки Умови використання та Політику конфіденційності відхилено. Перегляньте документи й надішліть /start, щоб спробувати знову.'
       : 'Access to TG Nexus is not enabled because the Terms of Service and Privacy Policy were declined. You can review them and send /start again.';
@@ -675,7 +689,7 @@ async function handleTermsCallback(query, targetBot) {
     return true;
   }
   if (!user || !targetBot.store || typeof targetBot.store.save !== 'function') {
-    await answerTelegramCallback(query, uk ? 'Захищене сховище недоступне.' : 'Secure storage is unavailable.');
+    await answerTelegramCallback(query, uk ? 'Захищене сховище недоступне.' : 'Secure storage is unavailable.', targetBot);
     return true;
   }
   const previousVersion = user.termsAcceptedVersion;
@@ -691,7 +705,7 @@ async function handleTermsCallback(query, targetBot) {
     else user.termsAcceptedVersion = previousVersion;
     if (previousAcceptedAt === undefined) delete user.termsAcceptedAt;
     else user.termsAcceptedAt = previousAcceptedAt;
-    await answerTelegramCallback(query, uk ? 'Не вдалося зберегти згоду. Спробуйте ще раз.' : 'Could not save your acceptance. Please try again.');
+    await answerTelegramCallback(query, uk ? 'Не вдалося зберегти згоду. Спробуйте ще раз.' : 'Could not save your acceptance. Please try again.', targetBot);
     return true;
   }
   let trialReady = true;
@@ -700,7 +714,7 @@ async function handleTermsCallback(query, targetBot) {
   } catch {
     trialReady = false;
   }
-  await answerTelegramCallback(query, uk ? 'Згоду збережено.' : 'Acceptance saved.');
+  await answerTelegramCallback(query, uk ? 'Згоду збережено.' : 'Acceptance saved.', targetBot);
   if (!trialReady) {
     await targetBot.sendMessage(message.chat.id, uk
       ? 'Згоду збережено, але не вдалося активувати 12-денний пробний період PRO. Надішліть /pro, щоб спробувати знову.'
