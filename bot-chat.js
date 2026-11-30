@@ -4311,7 +4311,7 @@ async function handlePromoListCommand(chatId, userId) {
         user.settings = { ...previous, requestTimeoutSeconds: seconds };
         try { store.save(); } catch (error) { user.settings = previous; throw error; }
         pendingTimeoutInput.delete(timeoutInputKey);
-        await sendText(chatId, 'Тайм-аут ответа провайдера установлен: ' + seconds + ' секунд.');
+        await sendText(chatId, t('Час очікування відповіді постачальника: ', 'Provider response timeout: ') + seconds + t(' секунд.', ' seconds.'));
         await sendSettings(chatId, user, message.from.id);
         return true;
       }
