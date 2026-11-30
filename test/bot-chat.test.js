@@ -619,7 +619,7 @@ test('provider errors fall back to a plain-text status when Rich message deliver
   assert.ok(indicator, 'the generation indicator should have been sent');
   assert.ok(ctx.editedMessages.some((item) =>
     item.messageId === indicator.message_id &&
-    item.text.includes('Не удалось получить ответ от ИИ') &&
+    item.text.includes('Не вдалося отримати відповідь від ШІ') &&
     item.text.includes('Upstream request timed out')
   ), 'a plain-text failure should replace the generation indicator');
   assert.equal(ctx.bot.store.getUser(123456).chats[0].messages.filter((item) => item.role === 'assistant').length, 0);
