@@ -450,8 +450,13 @@
         }
         const maxPromptLength = hasProAccess(message.from.id) ? MAX_SYSTEM_PROMPT_LENGTH : TG_NEXUS_FREE_PROMPT_LIMIT;
         if (text.length > maxPromptLength) {
-          await sendText(chatId, 'Инструкция слишком длинная. Максимум — ' + maxPromptLength +
-            ' символов для вашего тарифа. Отправьте сокращённый вариант или /cancel.');
+          await sendText(chatId, t(
+            'Інструкція занадто довга. Максимум — ',
+            'The instructions are too long. Maximum length: '
+          ) + maxPromptLength + t(
+            ' символів для вашого тарифу. Надішліть коротший варіант або /cancel.',
+            ' characters for your plan. Send a shorter version or /cancel.'
+          ));
           return true;
         }
         const previous = user.settings || {};
@@ -513,13 +518,16 @@
       if (command === 'chat_equip') {
         const found = user.chats.find((chat) => String(chat.title || '').toLocaleLowerCase('ru') === parsed.args.toLocaleLowerCase('ru'));
         if (!parsed.args || !found) {
-          await sendText(chatId, 'Ошибка: чат с таким названием не найден.');
+          await sendText(chatId, t(
+            'Помилка: чат із такою назвою не знайдено.',
+            'Error: no chat with that name was found.'
+          ));
           await sendText(chatId, chatListText(user));
           return true;
         }
         user.activeChatId = found.id;
         store.save();
-        await sendText(chatId, 'Активный чат: «' + found.title + '».');
+        await sendText(chatId, t('Активний чат: «', 'Active chat: “') + found.title + '».');
         return true;
       }
       if (command === 'provider') {
