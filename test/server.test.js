@@ -518,6 +518,7 @@ test('language selection is persisted and opens the Ukrainian agreement', async 
       getUser: () => user,
       save() { saves += 1; }
     },
+    async answerCallbackQuery() {},
     async sendRichMessage(chatId, richMessage) { sent.push({ chatId, richMessage }); }
   };
   await processTelegramUpdate({
@@ -600,6 +601,7 @@ test('terms acceptance callback saves consent and shows the localized welcome', 
       getUser: () => user,
       save() { saves += 1; }
     },
+    async answerCallbackQuery() {},
     async sendRichMessage(chatId, richMessage) { sent.push({ chatId, richMessage }); },
     async ensureTrial(userId) { assert.equal(userId, 123456); trials += 1; }
   };
