@@ -533,6 +533,7 @@ async function showModelCatalogError(query, error, user) {
 }
 
 async function openModelCatalog(query, user) {
+  const t = (uk, en) => uiText(user, uk, en);
   pendingTimeoutInput.delete(modelCatalogKey(user.id));
   if (Object.prototype.hasOwnProperty.call(user, 'pendingSystemPromptInput')) {
     const previousPrompt = user.pendingSystemPromptInput;
@@ -543,14 +544,14 @@ async function openModelCatalog(query, user) {
     }
   }
   clearModelCatalogState(user, true);
-  await safeAnswerCallback(query.id, 'Загружаю модели…');
+  await safeAnswerCallback(query.id, t('Завантажую моделі…', 'Loading models…'));
   const message = query && query.message;
   if (!message || !message.chat) return false;
   const profile = providerProfile(user, user.apiBaseUrl || apiBaseUrl);
   if (!profile) {
     await editTelegramMessage(message.chat.id, message.message_id,
-      'Не удалось определить API-провайдера. Откройте настройки и выберите его ещё раз.',
-      { inline_keyboard: [[{ text: '← Назад', callback_data: 'tn:back' }]] });
+      t('Не вдалося визначити API-постачальника. Відкрийте налаштування й виберіть його ще раз.', 'Could not identify the API provider. Open settings and select it again.'),
+      { inline_keyboard: [[{ text: '← ' + t('Назад', 'Back'), callback_data: 'tn:back' }]] });
     return true;
   }
   if (profile.modelsEndpoint === false) {
@@ -558,10 +559,10 @@ async function openModelCatalog(query, user) {
     session.manualOnly = true;
     saveModelCatalogState(user, session);
     const rich = modelCatalogRich([
-      modelCatalogBlocksHeading('Выбор ИИ', 1),
-      modelCatalogBlocksParagraph('Этот провайдер не публикует список моделей через совместимый API. Можно ввести ID модели вручную.'),
-      modelCatalogBlocksButtons([modelCatalogButton('Ввести ID модели', 'mc:manual', 'primary')]),
-      modelCatalogBlocksButtons([modelCatalogButton('← Назад', 'tn:back')])
+      modelCatalogBlocksHeading(t('Вибір ШІ', 'Choose an AI model'), 1),
+      modelCatalogBlocksParagraph(t('Цей постачальник не публікує список моделей через сумісний API. Ви можете ввести ID моделі вручну.', 'This provider does not publish a model list through a compatible API. You can enter a model ID manually.')),
+      modelCatalogBlocksButtons([modelCatalogButton(t('Ввести ID моделі', 'Enter model ID'), 'mc:manual', 'primary')]),
+      modelCatalogBlocksButtons([modelCatalogButton('← ' + t('Назад', 'Back'), 'tn:back')])
     ]);
     await editModelCatalogMessage(session, rich);
     return true;
@@ -570,16 +571,16 @@ async function openModelCatalog(query, user) {
     const session = newModelCatalogSession(user, message.chat.id, Number(message.message_id), [], '');
     saveModelCatalogState(user, session);
     await editModelCatalogMessage(session, modelCatalogRich([
-      modelCatalogBlocksHeading('Выбор ИИ', 1),
-      modelCatalogBlocksParagraph('Для загрузки списка моделей нужен API-ключ провайдера. Его можно безопасно добавить прямо здесь.'),
-      modelCatalogBlocksButtons([modelCatalogButton('Добавить API-ключ', 'mc:key', 'primary')]),
-      modelCatalogBlocksButtons([modelCatalogButton('Ввести ID модели вручную', 'mc:manual')]),
-      modelCatalogBlocksButtons([modelCatalogButton('← Назад к настройкам', 'tn:back')])
+      modelCatalogBlocksHeading(t('Вибір ШІ', 'Choose an AI model'), 1),
+      modelCatalogBlocksParagraph(t('Для завантаження списку моделей потрібен API-ключ постачальника. Його можна безпечно додати тут.', 'An API key is required to load the model list. You can safely add it here.')),
+      modelCatalogBlocksButtons([modelCatalogButton(t('Додати API-ключ', 'Add API key'), 'mc:key', 'primary')]),
+      modelCatalogBlocksButtons([modelCatalogButton(t('Ввести ID моделі вручну', 'Enter model ID manually'), 'mc:manual')]),
+      modelCatalogBlocksButtons([modelCatalogButton('← ' + t('Назад до налаштувань', 'Back to settings'), 'tn:back')])
     ]));
     return true;
   }
   try {
-    await editTelegramMessage(message.chat.id, message.message_id, 'Получаю каталог от ' + currentProviderName(user) + '…',
+    await editTelegramMessage(message.chat.id, message.message_id, t('Отримую каталог від ', 'Getting catalogue from ') + currentProviderName(user) + '…',
       { inline_keyboard: [] });
     const result = await fetchModelCatalogForUser(user, '');
     const session = newModelCatalogSession(user, message.chat.id, Number(message.message_id), result.models, '');
@@ -593,20 +594,22 @@ async function openModelCatalog(query, user) {
 }
 
 async function requestModelCatalogSearch(message, user, session, mode = 'search', promptOverride = '') {
+  const t = (uk, en) => uiText(user, uk, en);
   saveModelCatalogState(user, session);
   const selectedProviderLabel = currentProviderName(user) + ' (' + settingsApiEndpointLabel(user) + ')';
   const promptText = promptOverride || (
     mode === 'manual'
-      ? 'Отправьте ID модели одним сообщением. Для отмены используйте /cancel.'
+      ? t('Надішліть ID моделі одним повідомленням. Для скасування використайте /cancel.', 'Send the model ID in one message. Use /cancel to cancel.')
       : mode === 'key'
-        ? 'Отправьте API-ключ для выбранного провайдера: ' + selectedProviderLabel +
-          '. Перед отправкой проверьте, что ключ выпущен именно этим сервисом. Сообщение с ключом будет удалено после получения. Для отмены используйте /cancel.'
-        : 'Отправьте название или ID модели для поиска. Для отмены используйте /cancel.'
+        ? t('Надішліть API-ключ для вибраного постачальника: ', 'Send the API key for the selected provider: ') + selectedProviderLabel +
+          t('. Перед надсиланням перевірте, що ключ виданий саме цим сервісом. Після отримання повідомлення з ключем буде видалено. Для скасування використайте /cancel.',
+            '. Make sure the key was issued by this provider. The message containing the key will be deleted after it is received. Use /cancel to cancel.')
+        : t('Надішліть назву або ID моделі для пошуку. Для скасування використайте /cancel.', 'Send a model name or ID to search. Use /cancel to cancel.')
   );
   const prompt = await sendTelegramMessage(message.chat.id, promptText, {
     reply_markup: {
       force_reply: true,
-      input_field_placeholder: mode === 'key' ? 'API-ключ' : mode === 'manual' ? 'ID модели' : 'Название или ID модели'
+      input_field_placeholder: mode === 'key' ? 'API-ключ' : mode === 'manual' ? t('ID моделі', 'Model ID') : t('Назва або ID моделі', 'Model name or ID')
     }
   });
   const pending = {
@@ -655,6 +658,7 @@ function selectCatalogModel(user, modelId) {
 }
 
 async function handlePendingModelCatalogReply(message, user, text) {
+  const t = (uk, en) => uiText(user, uk, en);
   const userId = message && message.from && message.from.id;
   const key = modelCatalogKey(userId);
   const pending = pendingModelCatalogSearches.get(key) || user.pendingModelCatalogSearch;
@@ -673,7 +677,7 @@ async function handlePendingModelCatalogReply(message, user, text) {
     throw error;
   }
   if (pending.expiresAt <= Date.now()) {
-    await sendText(message.chat.id, 'Поиск устарел. Откройте /settings и нажмите «Модель» ещё раз.');
+    await sendText(message.chat.id, t('Пошук застарів. Відкрийте /settings і натисніть «Модель» ще раз.', 'The search has expired. Open /settings and press “Model” again.'));
     return true;
   }
   let session = getModelCatalogSession(userId);
@@ -686,7 +690,7 @@ async function handlePendingModelCatalogReply(message, user, text) {
   }
   if (!session || Number(session.messageId) !== Number(pending.menuMessageId) ||
       !modelProviderFromSession(user, session)) {
-    await sendText(message.chat.id, 'Каталог устарел. Откройте выбор модели заново.');
+    await sendText(message.chat.id, t('Каталог застарів. Відкрийте вибір моделі знову.', 'The catalogue is outdated. Open model selection again.'));
     return true;
   }
 
@@ -695,18 +699,18 @@ async function handlePendingModelCatalogReply(message, user, text) {
       await deleteTelegramMessage(message.chat.id, message.message_id);
     } catch {
       await sendText(message.chat.id,
-        'Telegram не подтвердил удаление сообщения с ключом. Я не сохраняю его. Добавьте ключ через Mini App и повторите открытие каталога.');
+        t('Telegram не підтвердив видалення повідомлення з ключем. Я не зберігатиму його. Додайте ключ через Mini App і відкрийте каталог знову.', 'Telegram did not confirm deletion of the message containing the key. I will not save it. Add the key through the Mini App and reopen the catalogue.'));
       return true;
     }
 
     const apiKey = String(text || '').trim();
     if (!apiKey || apiKey.length > 2_048 || /\s/.test(apiKey)) {
-      await sendText(message.chat.id, 'Ключ должен быть одной строкой длиной до 2048 символов. Нажмите «Добавить ключ» и повторите ввод.');
+      await sendText(message.chat.id, t('Ключ має бути одним рядком довжиною до 2048 символів. Натисніть «Додати ключ» і повторіть введення.', 'The key must be a single line of up to 2048 characters. Press “Add key” and try again.'));
       await editModelCatalogMessage(session, modelCatalogRich([
-        modelCatalogBlocksHeading('Нужен API-ключ', 1),
-        modelCatalogBlocksParagraph('Без ключа провайдер не разрешает загружать каталог. Введите ключ через кнопку ниже.'),
-        modelCatalogBlocksButtons([modelCatalogButton('Добавить ключ', 'mc:key', 'primary')]),
-        modelCatalogBlocksButtons([modelCatalogButton('← Назад', 'tn:back')])
+        modelCatalogBlocksHeading(t('Потрібен API-ключ', 'API key required'), 1),
+        modelCatalogBlocksParagraph(t('Без ключа постачальник не дозволяє завантажувати каталог. Введіть ключ за допомогою кнопки нижче.', 'The provider does not allow catalogue access without a key. Enter it using the button below.')),
+        modelCatalogBlocksButtons([modelCatalogButton(t('Додати ключ', 'Add key'), 'mc:key', 'primary')]),
+        modelCatalogBlocksButtons([modelCatalogButton('← ' + t('Назад', 'Back'), 'tn:back')])
       ]));
       return true;
     }
@@ -716,17 +720,17 @@ async function handlePendingModelCatalogReply(message, user, text) {
     if (inferredProviderId && selectedProfile && inferredProviderId !== selectedProfile.id) {
       const inferredProvider = findProviderById(inferredProviderId);
       await sendText(message.chat.id,
-        'Ключ по формату похож на ключ ' + (inferredProvider ? inferredProvider.name : inferredProviderId) +
-        ', но в настройках выбран ' + currentProviderName(user) +
-        '. Ключ не сохранён и не отправлен. Сначала переключите провайдера в настройках.');
+        t('За форматом ключ схожий на ключ ', 'This key format looks like a key for ') + (inferredProvider ? inferredProvider.name : inferredProviderId) +
+        t(', але в налаштуваннях вибрано ', ', but the selected provider is ') + currentProviderName(user) +
+        t('. Ключ не збережено й не надіслано. Спочатку змініть постачальника в налаштуваннях.', '. The key was not saved or sent. Switch providers in settings first.'));
       await editModelCatalogMessage(session, modelCatalogRich([
-        modelCatalogBlocksHeading('Выбран другой провайдер', 1),
+        modelCatalogBlocksHeading(t('Вибрано іншого постачальника', 'A different provider is selected'), 1),
         modelCatalogBlocksParagraph(
-          'Полученный ключ похож на ключ ' + (inferredProvider ? inferredProvider.name : inferredProviderId) +
-          ', а сейчас выбран ' + currentProviderName(user) + '. Для безопасности ключ не сохранялся.'
+          t('Отриманий ключ схожий на ключ ', 'The received key looks like a key for ') + (inferredProvider ? inferredProvider.name : inferredProviderId) +
+          t(', а зараз вибрано ', ', but the selected provider is ') + currentProviderName(user) + t('. З міркувань безпеки ключ не зберігався.', '. The key was not saved for security reasons.')
         ),
-        modelCatalogBlocksButtons([modelCatalogButton('🔌 Выбрать провайдера', 'tn:providers:0', 'primary')]),
-        modelCatalogBlocksButtons([modelCatalogButton('← Назад', 'tn:back')])
+        modelCatalogBlocksButtons([modelCatalogButton('🔌 ' + t('Вибрати постачальника', 'Choose provider'), 'tn:providers:0', 'primary')]),
+        modelCatalogBlocksButtons([modelCatalogButton('← ' + t('Назад', 'Back'), 'tn:back')])
       ]));
       return true;
     }
@@ -737,7 +741,7 @@ async function handlePendingModelCatalogReply(message, user, text) {
       store.save();
     } catch (error) {
       user.apiKey = previousKey;
-      await sendText(message.chat.id, 'Не удалось безопасно сохранить ключ. Повторите ввод.');
+      await sendText(message.chat.id, t('Не вдалося безпечно зберегти ключ. Повторіть введення.', 'Could not save the key securely. Please try again.'));
       return true;
     }
 
@@ -753,13 +757,13 @@ async function handlePendingModelCatalogReply(message, user, text) {
       if (authRejected) {
         user.apiKey = previousKey;
         try { store.save(); } catch {}
-        const reason = sanitizeProviderError(reasonText || 'Провайдер отклонил API-ключ.');
+        const reason = sanitizeProviderError(reasonText || t('Постачальник відхилив API-ключ.', 'The provider rejected the API key.'));
         await editModelCatalogMessage(session, modelCatalogRich([
-          modelCatalogBlocksHeading('Не удалось проверить ключ', 1),
+          modelCatalogBlocksHeading(t('Не вдалося перевірити ключ', 'Could not verify key'), 1),
           modelCatalogBlocksParagraph(reason),
-          modelCatalogBlocksParagraph('Провайдер отклонил ключ. Проверьте его и повторите ввод. Сообщение с ключом уже удалено.'),
-          modelCatalogBlocksButtons([modelCatalogButton('Добавить ключ ещё раз', 'mc:key', 'primary')]),
-          modelCatalogBlocksButtons([modelCatalogButton('← Назад', 'tn:back')])
+          modelCatalogBlocksParagraph(t('Постачальник відхилив ключ. Перевірте його та повторіть введення. Повідомлення з ключем уже видалено.', 'The provider rejected the key. Check it and try again. The message containing the key has been deleted.')),
+          modelCatalogBlocksButtons([modelCatalogButton(t('Додати ключ ще раз', 'Add key again'), 'mc:key', 'primary')]),
+          modelCatalogBlocksButtons([modelCatalogButton('← ' + t('Назад', 'Back'), 'tn:back')])
         ]));
         return true;
       }
@@ -775,16 +779,16 @@ async function handlePendingModelCatalogReply(message, user, text) {
       saveModelCatalogState(user, session);
       const statusNote = status ? ' HTTP ' + status + '.' : '';
       await editModelCatalogMessage(session, modelCatalogRich([
-        modelCatalogBlocksHeading('Ключ сохранён', 1),
+        modelCatalogBlocksHeading(t('Ключ збережено', 'Key saved'), 1),
         modelCatalogBlocksParagraph(
-          'Ключ сохранён для ' + currentProviderName(user) +
-          ', но каталог моделей сейчас недоступен.' + statusNote
+          t('Ключ збережено для ', 'The key was saved for ') + currentProviderName(user) +
+          t(', але каталог моделей наразі недоступний.', ', but the model catalogue is currently unavailable.') + statusNote
         ),
         modelCatalogBlocksParagraph(
-          'Это не подтверждает ошибку ключа. Введите ID модели вручную, затем выполните /test для проверки реального запроса.'
+          t('Це не означає, що ключ недійсний. Введіть ID моделі вручну, а потім виконайте /test, щоб перевірити реальний запит.', 'This does not mean the key is invalid. Enter a model ID manually, then run /test to verify a real request.')
         ),
-        modelCatalogBlocksButtons([modelCatalogButton('Ввести ID модели', 'mc:manual', 'primary')]),
-        modelCatalogBlocksButtons([modelCatalogButton('← Назад', 'tn:back')])
+        modelCatalogBlocksButtons([modelCatalogButton(t('Ввести ID моделі', 'Enter model ID'), 'mc:manual', 'primary')]),
+        modelCatalogBlocksButtons([modelCatalogButton('← ' + t('Назад', 'Back'), 'tn:back')])
       ]));
       return true;
     }
@@ -859,14 +863,15 @@ async function handlePendingModelCatalogReply(message, user, text) {
 }
 
 async function handleModelCatalogCallback(query, user, data) {
+  const t = (uk, en) => uiText(user, uk, en);
   const message = query && query.message;
   if (!message || !message.chat || !Number.isSafeInteger(Number(message.message_id))) {
-    await safeAnswerCallback(query.id, 'Сообщение каталога недоступно. Откройте выбор модели заново.');
+    await safeAnswerCallback(query.id, t('Повідомлення каталогу недоступне. Відкрийте вибір моделі знову.', 'The catalogue message is unavailable. Open model selection again.'));
     return true;
   }
 
   // Confirm the click immediately; restoring a sleeping server may need a provider request.
-  await safeAnswerCallback(query.id, 'Открываю каталог…');
+  await safeAnswerCallback(query.id, t('Відкриваю каталог…', 'Opening catalogue…'));
   let session = getModelCatalogSession(user.id);
   if (!session || Number(session.messageId) !== Number(message.message_id) ||
       Number(session.chatId) !== Number(message.chat.id) || !modelProviderFromSession(user, session)) {
@@ -882,8 +887,8 @@ async function handleModelCatalogCallback(query, user, data) {
   if (!session || Number(session.messageId) !== Number(message.message_id) ||
       Number(session.chatId) !== Number(message.chat.id) || !modelProviderFromSession(user, session)) {
     await editTelegramMessage(message.chat.id, message.message_id,
-      'Каталог устарел. Откройте «Модель» в настройках ещё раз.',
-      { inline_keyboard: [[{ text: '↻ Открыть каталог', callback_data: 'tn:model' }]] });
+      t('Каталог застарів. Відкрийте «Модель» у налаштуваннях ще раз.', 'The catalogue is outdated. Open “Model” in settings again.'),
+      { inline_keyboard: [[{ text: '↻ ' + t('Відкрити каталог', 'Open catalogue'), callback_data: 'tn:model' }]] });
     return true;
   }
 
