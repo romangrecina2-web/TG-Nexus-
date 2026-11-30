@@ -220,24 +220,24 @@ function modelCatalogRich(blocks) {
 }
 
 function modelCatalogHomeRich(session, user) {
+  const t = (uk, en) => uiText(user, uk, en);
   const models = prepareModelCatalogView(session);
   const providerLabel = currentProviderName(user);
-  const popularLabel = session.providerId === 'openrouter' ? 'Популярные модели' : 'Модели провайдера';
+  const popularLabel = session.providerId === 'openrouter' ? t('Популярні моделі', 'Popular models') : t('Моделі постачальника', 'Provider models');
   const blocks = [
-    modelCatalogBlocksHeading('Выбор ИИ', 1),
-    modelCatalogBlocksParagraph('Провайдер: ' + providerLabel),
+    modelCatalogBlocksHeading(t('Вибір ШІ', 'Choose an AI model'), 1),
+    modelCatalogBlocksParagraph(t('Постачальник: ', 'Provider: ') + providerLabel),
     modelCatalogBlocksButtons([
-      modelCatalogButton('Поиск', 'mc:search', 'primary'),
-      modelCatalogButton('Фильтры', 'mc:filters')
+      modelCatalogButton(t('Пошук', 'Search'), 'mc:search', 'primary'),
+      modelCatalogButton(t('Фільтри', 'Filters'), 'mc:filters')
     ]),
     modelCatalogBlocksHeading(popularLabel, 2)
   ];
-
   const popular = models.slice(0, 4);
   if (!popular.length) {
-    blocks.push(modelCatalogBlocksParagraph(
-      session.query ? 'По запросу ничего не найдено.' : 'Провайдер не вернул модели. Можно попробовать поиск или ввести ID вручную.'
-    ));
+    blocks.push(modelCatalogBlocksParagraph(session.query
+      ? t('За цим запитом нічого не знайдено.', 'No models matched this search.')
+      : t('Постачальник не повернув список моделей. Спробуйте пошук або введіть ID вручну.', 'The provider returned no model list. Try searching or enter a model ID manually.')));
   } else {
     for (let index = 0; index < popular.length; index += 2) {
       blocks.push(modelCatalogBlocksButtons(popular.slice(index, index + 2).map((model) => {
@@ -247,41 +247,42 @@ function modelCatalogHomeRich(session, user) {
       })));
     }
   }
-
   if (session.query) {
-    blocks.push(modelCatalogBlocksParagraph('Поиск: ' + session.query));
+    blocks.push(modelCatalogBlocksParagraph(t('Пошук: ', 'Search: ') + session.query));
     blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton('Все результаты (' + models.length + ')', 'mc:all'),
-      modelCatalogButton('Очистить поиск', 'mc:clear-search')
+      modelCatalogButton(t('Усі результати', 'All results') + ' (' + models.length + ')', 'mc:all'),
+      modelCatalogButton(t('Очистити пошук', 'Clear search'), 'mc:clear-search')
     ]));
   } else {
     blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton('Все модели (' + models.length + ')', 'mc:all')
+      modelCatalogButton(t('Усі моделі', 'All models') + ' (' + models.length + ')', 'mc:all')
     ]));
   }
   if (session.filters.free || session.filters.minContext || session.filters.image ||
       session.filters.file || session.filters.audio || session.filters.reasoning || session.filters.tools) {
-    blocks.push(modelCatalogBlocksParagraph('Активны фильтры. Найдено моделей: ' + models.length + '.'));
+    blocks.push(modelCatalogBlocksParagraph(t('Фільтри активні. Знайдено моделей: ', 'Filters are active. Models found: ') + models.length + '.'));
   }
-  blocks.push(modelCatalogBlocksButtons([
-    modelCatalogButton('← Настройки', 'tn:back')
-  ]));
-  blocks.push({ type: 'footer', text: 'Данные получены от API выбранного провайдера. Сведения могут отличаться в зависимости от сервиса.' });
+  blocks.push(modelCatalogBlocksButtons([modelCatalogButton('← ' + t('Налаштування', 'Settings'), 'tn:back')]));
+  blocks.push({ type: 'footer', text: t(
+    'Дані отримано через API вибраного постачальника. Відомості можуть відрізнятися залежно від сервісу.',
+    'Data is provided by the selected provider API. Details may vary by service.'
+  ) });
   return modelCatalogRich(blocks);
 }
 
 function modelCatalogResultsRich(session, user) {
+  const t = (uk, en) => uiText(user, uk, en);
   const models = prepareModelCatalogView(session);
   const start = session.page * MODEL_CATALOG_PAGE_SIZE;
   const visible = models.slice(start, start + MODEL_CATALOG_PAGE_SIZE);
   const maxPage = Math.max(1, Math.ceil(models.length / MODEL_CATALOG_PAGE_SIZE));
   const blocks = [
-    modelCatalogBlocksHeading('Модели', 1),
-    modelCatalogBlocksParagraph('Провайдер: ' + currentProviderName(user) +
-      ' · Найдено: ' + models.length + (session.query ? ' · Поиск: ' + session.query : ''))
+    modelCatalogBlocksHeading(t('Моделі', 'Models'), 1),
+    modelCatalogBlocksParagraph(t('Постачальник: ', 'Provider: ') + currentProviderName(user) +
+      ' · ' + t('Знайдено: ', 'Found: ') + models.length + (session.query ? ' · ' + t('Пошук: ', 'Search: ') + session.query : ''))
   ];
   if (!visible.length) {
-    blocks.push(modelCatalogBlocksParagraph('Нет моделей, соответствующих выбранным условиям.'));
+    blocks.push(modelCatalogBlocksParagraph(t('Немає моделей, що відповідають вибраним умовам.', 'No models match the selected filters.')));
   } else {
     for (let index = 0; index < visible.length; index += 2) {
       blocks.push(modelCatalogBlocksButtons(visible.slice(index, index + 2).map((model) => {
@@ -292,116 +293,121 @@ function modelCatalogResultsRich(session, user) {
     }
   }
   const navigation = [];
-  if (session.page > 0) navigation.push(modelCatalogButton('← Назад', 'mc:page:' + (session.page - 1)));
+  if (session.page > 0) navigation.push(modelCatalogButton('← ' + t('Назад', 'Previous'), 'mc:page:' + (session.page - 1)));
   navigation.push(modelCatalogButton((session.page + 1) + ' / ' + maxPage, 'mc:filters'));
-  if (session.page + 1 < maxPage) navigation.push(modelCatalogButton('Далее →', 'mc:page:' + (session.page + 1)));
+  if (session.page + 1 < maxPage) navigation.push(modelCatalogButton(t('Далі', 'Next') + ' →', 'mc:page:' + (session.page + 1)));
   if (navigation.length) blocks.push(modelCatalogBlocksButtons(navigation));
   blocks.push(modelCatalogBlocksButtons([
-    modelCatalogButton('Поиск', 'mc:search'),
-    modelCatalogButton('Фильтры', 'mc:filters'),
-    modelCatalogButton('К началу', 'mc:home')
+    modelCatalogButton(t('Пошук', 'Search'), 'mc:search'),
+    modelCatalogButton(t('Фільтри', 'Filters'), 'mc:filters'),
+    modelCatalogButton(t('На початок', 'Home'), 'mc:home')
   ]));
-  blocks.push(modelCatalogBlocksButtons([modelCatalogButton('← Настройки', 'tn:back')]));
+  blocks.push(modelCatalogBlocksButtons([modelCatalogButton('← ' + t('Налаштування', 'Settings'), 'tn:back')]));
   return modelCatalogRich(blocks);
 }
 
-function modelCatalogFiltersRich(session) {
+function modelCatalogFiltersRich(session, user) {
+  const t = (uk, en) => uiText(user, uk, en);
   const f = session.filters;
   const tick = (active) => active ? '✓ ' : '';
   const blocks = [
-    modelCatalogBlocksHeading('Фильтры моделей', 1),
-    modelCatalogBlocksParagraph('Можно включить несколько фильтров одновременно. Неизвестные характеристики не считаются подтверждёнными.'),
+    modelCatalogBlocksHeading(t('Фільтри моделей', 'Model filters'), 1),
+    modelCatalogBlocksParagraph(t(
+      'Можна ввімкнути кілька фільтрів одночасно. Невідомі характеристики не вважаються підтвердженими.',
+      'You can enable multiple filters at once. Unknown capabilities are not treated as confirmed.'
+    )),
     modelCatalogBlocksButtons([
-      modelCatalogButton(tick(f.free) + 'Бесплатные', 'mc:toggle:free', f.free ? 'success' : undefined),
-      modelCatalogButton(tick(f.image) + 'Изображения', 'mc:toggle:image', f.image ? 'success' : undefined)
+      modelCatalogButton(tick(f.free) + t('Безкоштовні', 'Free'), 'mc:toggle:free', f.free ? 'success' : undefined),
+      modelCatalogButton(tick(f.image) + t('Зображення', 'Images'), 'mc:toggle:image', f.image ? 'success' : undefined)
     ]),
     modelCatalogBlocksButtons([
-      modelCatalogButton(tick(f.file) + 'Файлы', 'mc:toggle:file', f.file ? 'success' : undefined),
-      modelCatalogButton(tick(f.audio) + 'Аудио', 'mc:toggle:audio', f.audio ? 'success' : undefined)
+      modelCatalogButton(tick(f.file) + t('Файли', 'Files'), 'mc:toggle:file', f.file ? 'success' : undefined),
+      modelCatalogButton(tick(f.audio) + t('Аудіо', 'Audio'), 'mc:toggle:audio', f.audio ? 'success' : undefined)
     ]),
     modelCatalogBlocksButtons([
-      modelCatalogButton(tick(f.reasoning) + 'Рассуждения', 'mc:toggle:reasoning', f.reasoning ? 'success' : undefined),
-      modelCatalogButton(tick(f.tools) + 'Инструменты', 'mc:toggle:tools', f.tools ? 'success' : undefined)
+      modelCatalogButton(tick(f.reasoning) + t('Міркування', 'Reasoning'), 'mc:toggle:reasoning', f.reasoning ? 'success' : undefined),
+      modelCatalogButton(tick(f.tools) + t('Інструменти', 'Tools'), 'mc:toggle:tools', f.tools ? 'success' : undefined)
     ]),
-    modelCatalogBlocksHeading('Минимальный контекст', 2),
+    modelCatalogBlocksHeading(t('Мінімальний контекст', 'Minimum context'), 2),
     modelCatalogBlocksButtons([
       modelCatalogButton((f.minContext === 131072 ? '✓ ' : '') + '128K+', 'mc:context:131072', f.minContext === 131072 ? 'success' : undefined),
       modelCatalogButton((f.minContext === 262144 ? '✓ ' : '') + '256K+', 'mc:context:262144', f.minContext === 262144 ? 'success' : undefined),
       modelCatalogButton((f.minContext === 1000000 ? '✓ ' : '') + '1M+', 'mc:context:1000000', f.minContext === 1000000 ? 'success' : undefined)
     ]),
-    modelCatalogBlocksHeading('Сортировка', 2),
+    modelCatalogBlocksHeading(t('Сортування', 'Sorting'), 2),
     modelCatalogBlocksButtons([
       modelCatalogButton((f.sort === 'popular' ? '✓ ' : '') +
-        (session.providerId === 'openrouter' ? 'Популярность' : 'Порядок API'), 'mc:sort:popular'),
-      modelCatalogButton((f.sort === 'price' ? '✓ ' : '') + 'Цена', 'mc:sort:price')
+        (session.providerId === 'openrouter' ? t('Популярність', 'Popularity') : t('Порядок API', 'API order')), 'mc:sort:popular'),
+      modelCatalogButton((f.sort === 'price' ? '✓ ' : '') + t('Ціна', 'Price'), 'mc:sort:price')
     ]),
     modelCatalogBlocksButtons([
-      modelCatalogButton((f.sort === 'context' ? '✓ ' : '') + 'Контекст', 'mc:sort:context'),
-      modelCatalogButton((f.sort === 'speed' ? '✓ ' : '') + 'Скорость', 'mc:sort:speed')
+      modelCatalogButton((f.sort === 'context' ? '✓ ' : '') + t('Контекст', 'Context'), 'mc:sort:context'),
+      modelCatalogButton((f.sort === 'speed' ? '✓ ' : '') + t('Швидкість', 'Speed'), 'mc:sort:speed')
     ]),
     modelCatalogBlocksButtons([
-      modelCatalogButton('Сбросить фильтры', 'mc:reset-filters'),
-      modelCatalogButton('Показать результаты', 'mc:all', 'primary')
+      modelCatalogButton(t('Скинути фільтри', 'Reset filters'), 'mc:reset-filters'),
+      modelCatalogButton(t('Показати результати', 'Show results'), 'mc:all', 'primary')
     ]),
     modelCatalogBlocksButtons([
-      modelCatalogButton('← Назад к каталогу', 'mc:home'),
-      modelCatalogButton('Настройки', 'tn:back')
+      modelCatalogButton('← ' + t('Назад до каталогу', 'Back to catalogue'), 'mc:home'),
+      modelCatalogButton(t('Налаштування', 'Settings'), 'tn:back')
     ])
   ];
   return modelCatalogRich(blocks);
 }
 
 function modelCatalogCardRich(model, user, selected = false, note = '') {
+  const t = (uk, en) => uiText(user, uk, en);
   const tags = MODEL_CATALOG.getTags(model);
   const input = MODEL_CATALOG.formatPricePerMillion(model.promptPrice);
   const output = MODEL_CATALOG.formatPricePerMillion(model.completionPrice);
   const priceText = model.promptPrice !== null && model.completionPrice !== null
-    ? input + ' вход · ' + output + ' выход'
-    : 'Нет данных';
+    ? input + ' ' + t('вхід', 'input') + ' · ' + output + ' ' + t('вихід', 'output')
+    : t('Немає даних', 'No data');
   const modalities = model.inputModalities.length
     ? model.inputModalities.map((item) => ({
-      text: ({ text: 'Текст', image: 'Изображения', audio: 'Аудио', file: 'Файлы', video: 'Видео' })[item] || item
+      text: ({ text: t('Текст', 'Text'), image: t('Зображення', 'Images'), audio: t('Аудіо', 'Audio'), file: t('Файли', 'Files'), video: t('Відео', 'Video') })[item] || item
     }).text).join(', ')
-    : 'Нет официальных данных';
+    : t('Немає офіційних даних', 'No official data');
   const capabilities = [
     modalities,
-    model.supportsReasoning ? 'Рассуждения' : '',
-    model.supportsTools ? 'Инструменты' : ''
-  ].filter(Boolean).join(', ') || 'Нет официальных данных';
+    model.supportsReasoning ? t('Міркування', 'Reasoning') : '',
+    model.supportsTools ? t('Інструменти', 'Tools') : ''
+  ].filter(Boolean).join(', ') || t('Немає офіційних даних', 'No official data');
   const speed = Number.isFinite(model.throughput) && model.throughput > 0
-    ? Math.round(model.throughput).toLocaleString('ru-RU') + ' токенов/с'
-    : 'Не измерена';
+    ? Math.round(model.throughput).toLocaleString(user.language === 'en' ? 'en-US' : 'uk-UA') + t(' токенів/с', ' tokens/s')
+    : t('Не виміряно', 'Not measured');
   const blocks = [
     modelCatalogBlocksHeading(model.name || model.id, 1),
-    modelCatalogBlocksParagraph(model.description || 'Описание от API провайдера не предоставлено.'),
+    modelCatalogBlocksParagraph(model.description || t('Постачальник API не надав опис.', 'The API provider did not supply a description.')),
     { type: 'table', is_compact: true, cells: [
       [
-        { text: 'Контекст\n' + MODEL_CATALOG.formatTokens(model.contextLength) + '\nтокенов' },
-        { text: 'Стоимость\n' + priceText + '\nза 1 млн токенов' }
+        { text: t('Контекст\n', 'Context\n') + MODEL_CATALOG.formatTokens(model.contextLength) + '\n' + t('токенів', 'tokens') },
+        { text: t('Вартість\n', 'Cost\n') + priceText + '\n' + t('за 1 млн токенів', 'per 1M tokens') }
       ],
       [
-        { text: 'Скорость\n' + speed },
-        { text: 'Возможности\n' + capabilities }
+        { text: t('Швидкість\n', 'Speed\n') + speed },
+        { text: t('Можливості\n', 'Capabilities\n') + capabilities }
       ]
     ] },
     { type: 'divider' },
-    modelCatalogBlocksHeading('Метки', 2),
-    modelCatalogBlocksParagraph(tags.length ? tags.join(' · ') : 'Нет подтверждённых меток'),
-    { type: 'footer', text: 'Источник: API ' + currentProviderName(user) + ' · Проверено: ' + new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC' }
+    modelCatalogBlocksHeading(t('Позначки', 'Tags'), 2),
+    modelCatalogBlocksParagraph(tags.length ? tags.join(' · ') : t('Немає підтверджених позначок', 'No verified tags')),
+    { type: 'footer', text: t('Джерело: API ', 'Source: API ') + currentProviderName(user) + ' · ' + t('Перевірено: ', 'Checked: ') + new Date().toISOString().replace('T', ' ').slice(0, 16) + ' UTC' }
   ];
   if (note) blocks.push(modelCatalogBlocksParagraph(note));
   if (selected) {
     blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton('✓ Модель выбрана', 'mc:choose', 'success'),
-      modelCatalogButton('← Вернуться к каталогу', 'mc:home')
+      modelCatalogButton('✓ ' + t('Модель вибрано', 'Model selected'), 'mc:choose', 'success'),
+      modelCatalogButton('← ' + t('Повернутися до каталогу', 'Back to catalogue'), 'mc:home')
     ]));
   } else {
     blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton('Выбрать модель', 'mc:choose', 'success'),
-      modelCatalogButton('← Назад к моделям', 'mc:all')
+      modelCatalogButton(t('Вибрати модель', 'Select model'), 'mc:choose', 'success'),
+      modelCatalogButton('← ' + t('Назад до моделей', 'Back to models'), 'mc:all')
     ]));
   }
-  blocks.push(modelCatalogBlocksButtons([modelCatalogButton('← Настройки', 'tn:back')]));
+  blocks.push(modelCatalogBlocksButtons([modelCatalogButton('← ' + t('Налаштування', 'Settings'), 'tn:back')]));
   return modelCatalogRich(blocks);
 }
 
@@ -889,7 +895,7 @@ async function handleModelCatalogCallback(query, user, data) {
     }
     if (data === 'mc:filters') {
       saveModelCatalogState(user, session);
-      await editModelCatalogMessage(session, modelCatalogFiltersRich(session));
+      await editModelCatalogMessage(session, modelCatalogFiltersRich(session, user));
       return true;
     }
     if (data === 'mc:home' || data === 'mc:clear-search') {
@@ -923,7 +929,7 @@ async function handleModelCatalogCallback(query, user, data) {
       session.filters[key] = !session.filters[key];
       session.page = 0;
       saveModelCatalogState(user, session);
-      await editModelCatalogMessage(session, modelCatalogFiltersRich(session));
+      await editModelCatalogMessage(session, modelCatalogFiltersRich(session, user));
       return true;
     }
     const contextMatch = data.match(/^mc:context:(0|131072|262144|1000000)$/);
@@ -932,7 +938,7 @@ async function handleModelCatalogCallback(query, user, data) {
       session.filters.minContext = session.filters.minContext === value ? 0 : value;
       session.page = 0;
       saveModelCatalogState(user, session);
-      await editModelCatalogMessage(session, modelCatalogFiltersRich(session));
+      await editModelCatalogMessage(session, modelCatalogFiltersRich(session, user));
       return true;
     }
     const sortMatch = data.match(/^mc:sort:(popular|price|context|speed)$/);
@@ -949,7 +955,7 @@ async function handleModelCatalogCallback(query, user, data) {
       }
       prepareModelCatalogView(session);
       saveModelCatalogState(user, session);
-      await editModelCatalogMessage(session, modelCatalogFiltersRich(session));
+      await editModelCatalogMessage(session, modelCatalogFiltersRich(session, user));
       return true;
     }
     if (data === 'mc:reset-filters') {
@@ -962,7 +968,7 @@ async function handleModelCatalogCallback(query, user, data) {
       session.models = result.models;
       prepareModelCatalogView(session);
       saveModelCatalogState(user, session);
-      await editModelCatalogMessage(session, modelCatalogFiltersRich(session));
+      await editModelCatalogMessage(session, modelCatalogFiltersRich(session, user));
       return true;
     }
     const modelMatch = data.match(/^mc:model:(\d{1,4})$/);
