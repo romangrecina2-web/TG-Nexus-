@@ -202,7 +202,7 @@ function getSettingsUrl() {
       t('API-ключ: ', 'API key: ') + (user.apiKey ? t('збережено', 'saved') : t('не додано', 'not added')),
       '',
       t('Параметри відповіді', 'Response settings'),
-      t('Міркування: ', 'Reasoning: ') + (settings.reasoning || 'auto'),
+      t('Міркування: ', 'Reasoning: ') + ({ auto: t('Авто', 'Auto'), minimal: t('Мінімальний', 'Minimal'), low: t('Низький', 'Low'), medium: t('Середній', 'Medium'), high: t('Високий', 'High'), xhigh: t('Максимальний', 'Maximum') }[settings.reasoning || 'auto'] || t('Авто', 'Auto')),
       t('Ліміт відповіді: ', 'Response limit: ') + currentTokenLimit(user) + t(' токенів', ' tokens'),
       t('Час очікування відповіді: ', 'Response timeout: ') + currentRequestTimeout(user) + t(' секунд', ' seconds'),
       t('Інструкція: ', 'Instructions: ') + (customPrompt ? t('власна', 'custom') : t('за замовчуванням', 'default')),
@@ -231,7 +231,7 @@ function getSettingsUrl() {
       modelCatalogBlocksParagraph(t('API-ключ: ', 'API key: ') + (user.apiKey ? t('збережено', 'saved') : t('не додано', 'not added'))),
       modelCatalogBlocksHeading(t('Параметри відповіді', 'Response settings'), 2),
       modelCatalogBlocksParagraph(
-        t('Міркування: ', 'Reasoning: ') + (settings.reasoning || 'auto') +
+        t('Міркування: ', 'Reasoning: ') + ({ auto: t('Авто', 'Auto'), minimal: t('Мінімальний', 'Minimal'), low: t('Низький', 'Low'), medium: t('Середній', 'Medium'), high: t('Високий', 'High'), xhigh: t('Максимальний', 'Maximum') }[settings.reasoning || 'auto'] || t('Авто', 'Auto')) +
         ' · ' + t('Ліміт: ', 'Limit: ') + currentTokenLimit(user).toLocaleString(user.language === 'en' ? 'en-US' : 'uk-UA') +
         t(' токенів · Тайм-аут: ', ' tokens · Timeout: ') + currentRequestTimeout(user) + t(' с', ' sec')
       ),
