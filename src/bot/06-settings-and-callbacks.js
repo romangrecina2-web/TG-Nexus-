@@ -35,12 +35,12 @@ function getSettingsUrl() {
   }
 
   function currentUserModel(user) {
-    return (activeChat(user) || {}).model || user.model || defaultModelForUser(user) || 'не выбрана';
+    return (activeChat(user) || {}).model || user.model || defaultModelForUser(user) || uiText(user, 'не вибрана', 'not selected');
   }
 
   function currentProviderName(user) {
     const provider = currentProvider(user);
-    return provider ? provider.name : 'Пользовательский endpoint';
+    return provider ? provider.name : uiText(user, 'Власний endpoint', 'Custom endpoint');
   }
 
   function changeProvider(user, providerId) {
@@ -128,7 +128,7 @@ function getSettingsUrl() {
       const value = endpoint.host + endpoint.pathname.replace(/\/+$/, '');
       return value.length > 76 ? value.slice(0, 73) + '…' : value;
     } catch {
-      return 'не задан';
+      return uiText(user, 'не задано', 'not set');
     }
   }
 
@@ -727,10 +727,10 @@ function getSettingsUrl() {
   }
 
 
-  async function renderSettingsCallback(query, user, view = 'main', answerText = 'Настройки обновлены.') {
+  async function renderSettingsCallback(query, user, view = 'main', answerText = '') {\n    const t = (uk, en) => uiText(user, uk, en);
     const message = query && query.message;
     if (!message || !message.chat || !Number.isSafeInteger(Number(message.message_id))) {
-      await safeAnswerCallback(query.id, 'Сообщение настроек недоступно. Отправьте /settings ещё раз.');
+      await safeAnswerCallback(query.id, t('Повідомлення налаштувань недоступне. Надішліть /settings ще раз.', 'The settings message is unavailable. Send /settings again.'));
       return false;
     }
     try {
@@ -759,11 +759,11 @@ function getSettingsUrl() {
     } catch (error) {
       const description = String(error && (error.telegramDescription || error.message) || '');
       if (!/message is not modified/i.test(description)) {
-        await safeAnswerCallback(query.id, 'Не удалось обновить панель. Отправьте /settings ещё раз.');
+        await safeAnswerCallback(query.id, t('Не вдалося оновити панель. Надішліть /settings ще раз.', 'Could not update the panel. Send /settings again.'));
         return false;
       }
     }
-    await safeAnswerCallback(query.id, answerText);
+    await safeAnswerCallback(query.id, answerText || t('Налаштування оновлено.', 'Settings updated.'));
     return true;
   }
 
@@ -794,6 +794,7 @@ function getSettingsUrl() {
       return true;
     }
 
+    const t = (uk, en) => uiText(user, uk, en);
     const data = query.data;
     const premiumCallback = data === 'tn:search' || data === 'tn:sandbox' ||
       data === 'tn:sandbox:confirm' || data === 'tn:timeout:custom' ||
@@ -801,7 +802,7 @@ function getSettingsUrl() {
       /^tn:timeout:(180|300|600|1800|3600|7200)$/.test(data) ||
       /^tn:r:(minimal|low|medium|high|xhigh)$/.test(data);
     if (!hasProAccess(userId) && premiumCallback) {
-      await safeAnswerCallback(query.id, 'Купите TG Nexus PRO, чтобы использовать эту функцию.');
+      await safeAnswerCallback(query.id, t('Придбайте TG Nexus PRO, щоб скористатися цією функцією.', 'Upgrade to TG Nexus PRO to use this feature.'));
       return true;
     }
     const termsMatch = data.match(/^terms:(accept|decline):([A-Za-z0-9._-]{1,40})$/);
@@ -859,7 +860,7 @@ function getSettingsUrl() {
     }
 
     let view = 'main';
-    let notice = 'Настройки обновлены.';
+    let notice = t('Налаштування оновлено.', 'Settings updated.');
     try {
       if (data.startsWith('admin:')) return await handleAdminCallback(query, userId, data);
       if (data.startsWith('regen:')) return await handleRegenerateCallback(query, user, data);
@@ -874,29 +875,29 @@ function getSettingsUrl() {
       const providerSelectMatch = data.match(/^tn:provider:([a-z0-9_-]{1,40})$/i);
       if (providersPageMatch) {
         view = 'providers:' + providersPageMatch[1];
-        notice = 'Выберите API-провайдера.';
+        notice = t('Оберіть API-постачальника.', 'Choose an API provider.');
       } else if (providerSelectMatch) {
         const result = changeProvider(user, providerSelectMatch[1].toLowerCase());
         if (!result.ok) {
-          await safeAnswerCallback(query.id, 'Неизвестный провайдер. Обновите панель настроек.');
+          await safeAnswerCallback(query.id, t('Невідомий постачальник. Оновіть панель налаштувань.', 'Unknown provider. Refresh the settings panel.'));
           return true;
         }
         if (result.changed) clearModelCatalogState(user, true, userId);
         notice = result.changed
-          ? 'Провайдер изменён на ' + result.provider.name + '. Добавьте API-ключ и выберите модель.'
-          : result.provider.name + ' уже выбран.';
+          ? t('Постачальника змінено на ', 'Provider changed to ') + result.provider.name + t('. Додайте API-ключ і виберіть модель.', '. Add an API key and choose a model.')
+          : result.provider.name + t(' уже вибрано.', ' is already selected.');
       } else if (data === 'tn:prompt') {
         pendingTimeoutInput.delete(String(userId));
         if (Object.prototype.hasOwnProperty.call(user, 'pendingSystemPromptInput')) {
           updatePendingSystemPromptInput(user, false);
         }
         view = 'system-prompt';
-        notice = 'Настройки инструкции ИИ.';
+        notice = t('Налаштування інструкцій ШІ.', 'AI instruction settings.');
       } else if (data === 'tn:prompt:edit') {
         pendingTimeoutInput.delete(String(userId));
         updatePendingSystemPromptInput(user, true);
         view = 'system-prompt-input';
-        notice = 'Отправьте новую инструкцию одним сообщением.';
+        notice = t('Надішліть нову інструкцію одним повідомленням.', 'Send the new instructions in one message.');
       } else if (data === 'tn:prompt:reset') {
         const previous = user.settings || {};
         const hadPending = Object.prototype.hasOwnProperty.call(user, 'pendingSystemPromptInput');
@@ -910,44 +911,44 @@ function getSettingsUrl() {
         }
         pendingTimeoutInput.delete(String(userId));
         view = 'system-prompt';
-        notice = 'Стандартная инструкция восстановлена.';
+        notice = t('Стандартну інструкцію відновлено.', 'Default instructions restored.');
       } else if (data === 'tn:sandbox') {
         if (user.settings && user.settings.sandbox === true) {
           const previous = user.settings;
           user.settings = { ...previous, sandbox: false, sandboxInternet: false };
           try { store.save(); } catch (error) { user.settings = previous; throw error; }
-          notice = 'Песочница отключена. Сетевой доступ также выключен.';
+          notice = t('Пісочницю вимкнено. Мережевий доступ також вимкнено.', 'Sandbox disabled. Network access is also disabled.');
         } else {
           view = 'sandbox-confirm';
-          notice = 'Подтвердите включение JavaScript-песочницы.';
+          notice = t('Підтвердьте ввімкнення JavaScript-пісочниці.', 'Confirm JavaScript sandbox activation.');
         }
       } else if (data === 'tn:sandbox:confirm') {
         const previous = user.settings || {};
         user.settings = { ...previous, sandbox: true, sandboxInternet: false };
         try { store.save(); } catch (error) { user.settings = previous; throw error; }
-        notice = 'Песочница разрешена в Mini App. Сетевой доступ остаётся выключенным.';
+        notice = t('Пісочницю дозволено в Mini App. Мережевий доступ залишається вимкненим.', 'Sandbox enabled in the Mini App. Network access remains disabled.');
       } else if (data === 'tn:sandbox:cancel') {
         view = 'main';
-        notice = 'Включение песочницы отменено.';
+        notice = t('Увімкнення пісочниці скасовано.', 'Sandbox activation cancelled.');
       } else if (data === 'tn:search') {
         const previous = user.settings || {};
         user.settings = { ...previous, internetSearch: previous.internetSearch !== true };
         try { store.save(); } catch (error) { user.settings = previous; throw error; }
-        notice = 'Поиск в интернете ' + (user.settings.internetSearch ? 'включён.' : 'выключен.');
+        notice = t('Пошук в інтернеті ', 'Internet search ') + (user.settings.internetSearch ? t('увімкнено.', 'enabled.') : t('вимкнено.', 'disabled.'));
       } else if (data === 'tn:reason') {
         view = 'reasoning';
-        notice = 'Выберите уровень рассуждений.';
+        notice = t('Оберіть рівень міркувань.', 'Choose the reasoning effort.');
       } else if (data === 'tn:tokens') {
         view = 'tokens';
-        notice = 'Выберите лимит ответа.';
+        notice = t('Оберіть ліміт відповіді.', 'Choose the response limit.');
       } else if (data === 'tn:timeout') {
         pendingTimeoutInput.delete(String(userId));
         view = 'timeout';
-        notice = 'Выберите время ожидания ответа провайдера.';
+        notice = t('Оберіть час очікування відповіді постачальника.', 'Choose the provider response timeout.');
       } else if (data === 'tn:timeout:custom') {
         pendingTimeoutInput.set(String(userId), { createdAt: Date.now() });
         view = 'timeout-input';
-        notice = 'Жду ваше значение в секундах.';
+        notice = t('Очікую на значення в секундах.', 'Waiting for your value in seconds.');
       } else if (data === 'tn:back' || data === 'tn:refresh') {
         pendingTimeoutInput.delete(String(userId));
         clearModelCatalogState(user, true, userId);
@@ -964,23 +965,23 @@ function getSettingsUrl() {
           const previous = user.settings || {};
           user.settings = { ...previous, requestTimeoutSeconds: Number(timeoutMatch[1]) };
           try { store.save(); } catch (error) { user.settings = previous; throw error; }
-          notice = 'Тайм-аут ответа провайдера: ' + timeoutMatch[1] + ' секунд.';
+          notice = t('Час очікування відповіді постачальника: ', 'Provider response timeout: ') + timeoutMatch[1] + t(' секунд.', ' seconds.');
         } else if (reasoningMatch) {
           const previous = user.settings || {};
           user.settings = { ...previous, reasoning: reasoningMatch[1] };
           try { store.save(); } catch (error) { user.settings = previous; throw error; }
-          notice = 'Уровень рассуждений: ' + reasoningLabels[reasoningMatch[1]] + '.';
+          notice = t('Рівень міркувань: ', 'Reasoning effort: ') + uiText(user, reasoningLabels[reasoningMatch[1]], ({ auto: 'Auto', minimal: 'Minimal', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Maximum' })[reasoningMatch[1]]) + '.';
         } else if (tokenMatch) {
           const previous = user.settings || {};
           user.settings = { ...previous, maxTokens: Number(tokenMatch[1]) };
           try { store.save(); } catch (error) { user.settings = previous; throw error; }
-          notice = 'Лимит ответа: ' + tokenMatch[1] + ' токенов.';
+          notice = t('Ліміт відповіді: ', 'Response limit: ') + tokenMatch[1] + t(' токенів.', ' tokens.');
         } else if (modelMatch) {
           const entry = modelChoiceCache.get(String(userId));
           const index = Number(modelMatch[1]);
           const model = entry && entry.expiresAt > Date.now() && entry.models[index];
           if (!model) {
-            await safeAnswerCallback(query.id, 'Список моделей устарел. Нажмите «Модель» ещё раз.');
+            await safeAnswerCallback(query.id, t('Список моделей застарів. Натисніть «Модель» ще раз.', 'The model list is outdated. Press “Model” again.'));
             return true;
           }
           const previousModel = user.model;
@@ -996,15 +997,15 @@ function getSettingsUrl() {
             if (chat) chat.model = previousChatModel;
             throw error;
           }
-          notice = 'Модель выбрана: ' + model;
+          notice = t('Модель вибрано: ', 'Model selected: ') + model;
         } else {
-          await safeAnswerCallback(query.id, 'Эта кнопка устарела. Отправьте /settings ещё раз.');
+          await safeAnswerCallback(query.id, t('Ця кнопка застаріла. Надішліть /settings ще раз.', 'This button is outdated. Send /settings again.'));
           return true;
         }
       }
       return await renderSettingsCallback(query, user, view, notice);
     } catch {
-      await safeAnswerCallback(query.id, 'Не удалось сохранить настройку. Повторите попытку.');
+      await safeAnswerCallback(query.id, t('Не вдалося зберегти налаштування. Спробуйте ще раз.', 'Could not save the setting. Please try again.'));
       return true;
     }
   }
