@@ -137,6 +137,8 @@
   async function handleKeyCommand(message, args) {
     // Delete the command immediately so the credential is not retained in Telegram chat history.
     try { await deleteTelegramMessage(message.chat.id, message.message_id); } catch {}
+    let user = {};
+    try { if (store.enabled) user = store.getUser(message.from.id); } catch {}
 
     if (!args || /\s/.test(args) || args.length > 2_048) {
       await sendText(message.chat.id, uiText(user, 'Використання: /key ваш_API_ключ', 'Usage: /key your_API_key'));
@@ -148,7 +150,8 @@
     }
 
     try {
-      const user = store.getUser(message.from.id);
+      if (!store.enabled) throw new Error('Secure store unavailable');
+      user = store.getUser(message.from.id);
       const inferredProviderId = identifyApiKeyProviderId(args);
       const selectedProfile = providerProfile(user, user.apiBaseUrl || apiBaseUrl);
       if (inferredProviderId && selectedProfile && inferredProviderId !== selectedProfile.id) {
