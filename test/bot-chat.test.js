@@ -1237,11 +1237,11 @@ test('Telegram timeout setting selects and persists the provider response wait',
   assert.match(ctx.editedMessages.at(-1).text, /від 10 до 7200/);
   await ctx.bot.handleMessage(message('7201', 123456, 503));
   assert.equal(ctx.bot.getSyncState(123456).settings.requestTimeoutSeconds, 300);
-  assert.match(ctx.sent.at(-1).text, /от 10 до 7200 секунд/);
+  assert.match(ctx.sent.at(-1).text, /від 10 до 7200 секунд/);
   await ctx.bot.handleMessage(message('7200', 123456, 504));
   assert.equal(ctx.bot.getSyncState(123456).settings.requestTimeoutSeconds, 7200);
-  assert.ok(ctx.sent.some((item) => /Тайм-аут ответа провайдера установлен: 7200/.test(item.text)));
-  assert.match(ctx.sent.at(-1).text, /Время ожидания ответа: 7200 секунд/);
+  assert.ok(ctx.sent.some((item) => /Час очікування відповіді постачальника: 7200/.test(item.text)));
+  assert.match(ctx.sent.at(-1).text, /Час очікування відповіді: 7200 секунд/);
 });
 
 test('model catalogue offers safe key entry when the encrypted store has no provider key', async () => {
@@ -1289,7 +1289,7 @@ test('invalid provider key is removed from the user record after catalog authent
   assert.equal(ctx.bot.store.getUser(userId).apiKey, '');
   assert.ok(ctx.actions.some((item) => item.type === 'delete' && item.messageId === 882));
   assert.ok(ctx.editedRichMessages.at(-1).richMessage.blocks.some((block) =>
-    block.type === 'heading' && block.text === 'Не удалось проверить ключ'));
+    block.type === 'heading' && block.text === 'Не вдалося перевірити ключ'));
 });
 
 test('model catalogue keeps a saved key when the models endpoint is temporarily unavailable', async () => {
@@ -1315,7 +1315,7 @@ test('model catalogue keeps a saved key when the models endpoint is temporarily 
   assert.equal(stored.modelCatalogState.manualOnly, true);
   assert.ok(ctx.actions.some((item) => item.type === 'delete' && item.messageId === 896));
   const fallback = ctx.editedRichMessages.at(-1).richMessage;
-  assert.ok(fallback.blocks.some((block) => block.type === 'heading' && block.text === 'Ключ сохранён'));
+  assert.ok(fallback.blocks.some((block) => block.type === 'heading' && block.text === 'Ключ збережено'));
   assert.ok(fallback.blocks.some((block) => block.type === 'buttons' &&
     block.buttons.some((button) => button.callback_data === 'mc:manual')));
   assert.ok(fallback.blocks.some((block) => block.type === 'paragraph' && block.text.includes('/test')));
@@ -1332,7 +1332,7 @@ test('model catalogue refuses to store a key when Telegram cannot delete its mes
   await ctx.bot.handleMessage(reply);
 
   assert.equal(ctx.bot.store.getUser(userId).apiKey, '');
-  assert.match(ctx.sent.at(-1).text, /не сохраняю его/);
+  assert.match(ctx.sent.at(-1).text, /не зберігатиму його/);
   assert.equal(ctx.providerCalls.length, 0);
 });
 
@@ -1508,7 +1508,7 @@ test('model catalogue key prompt names the selected provider and endpoint', asyn
   await ctx.bot.handleCallbackQuery(callbackQuery('mc:key'));
   assert.match(ctx.sent.at(-1).text, /OpenRouter/);
   assert.match(ctx.sent.at(-1).text, /openrouter\.ai\/api\/v1/);
-  assert.match(ctx.sent.at(-1).text, /проверьте, что ключ выпущен именно этим сервисом/i);
+  assert.match(ctx.sent.at(-1).text, /перевірте, що ключ виданий саме цим сервісом/i);
 });
 
 test('model catalogue refuses a key whose detected provider differs from the selected provider', async () => {
@@ -1528,7 +1528,7 @@ test('model catalogue refuses a key whose detected provider differs from the sel
   assert.ok(ctx.actions.some((item) => item.type === 'delete' && item.messageId === 6001));
   assert.equal(ctx.bot.store.getUser(123456).apiKey, '');
   assert.equal(ctx.providerCalls.length, callsBefore);
-  assert.match(ctx.sent.at(-1).text, /похож на ключ .*Gemini/i);
+  assert.match(ctx.sent.at(-1).text, /схожий на ключ .*Gemini/i);
   assert.equal(ctx.sent.at(-1).text.includes(googleKey), false);
   assert.ok(ctx.editedRichMessages.at(-1).richMessage.blocks.some((block) =>
     block.type === 'buttons' && block.buttons.some((button) => button.callback_data === 'tn:providers:0')));
@@ -1986,7 +1986,7 @@ test('model catalogue detects an API key entered where a manual model ID is requ
   await ctx.bot.handleCallbackQuery(callbackQuery('mc:manual', userId, 930));
 
   const firstPrompt = ctx.sent.at(-1);
-  assert.equal(firstPrompt.options.reply_markup.input_field_placeholder, 'ID модели');
+  assert.equal(firstPrompt.options.reply_markup.input_field_placeholder, 'ID моделі');
   const accidentalKey = 'sk-or-v1-' + 'a'.repeat(48);
   const reply = message(accidentalKey, userId, 931);
   reply.reply_to_message = { message_id: firstPrompt.message_id };
