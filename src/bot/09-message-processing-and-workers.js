@@ -36,15 +36,16 @@
   }
 
   async function handleUserMessage(message, user, text, imageAttachment = null) {
+    const t = (uk, en) => uiText(user, uk, en);
     let chat = activeChat(user);
     if (!chat) chat = createChat(user, nextChatTitle(user));
     if (!user.apiKey) {
       store.save();
-      await sendText(message.chat.id, 'API-ключ не настроен. Добавьте его командой /key [ключ провайдера].');
+      await sendText(message.chat.id, t('API-ключ не налаштовано. Додайте його командою /key [ключ постачальника].', 'API key is not configured. Add it with /key [provider key].'));
       return;
     }
     if (!checkRateLimit(message.from.id)) {
-      await sendText(message.chat.id, 'Слишком много запросов. Подождите минуту и повторите.');
+      await sendText(message.chat.id, t('Забагато запитів. Зачекайте хвилину й повторіть спробу.', 'Too many requests. Wait one minute and try again.'));
       return;
     }
 
@@ -67,11 +68,11 @@
     try {
       answer = await requestAssistant(user, chat);
     } catch (error) {
-      const reason = sanitizeProviderError(error && error.message || 'Неизвестная ошибка провайдера.');
+      const reason = sanitizeProviderError(error && error.message || t('Невідома помилка постачальника.', 'Unknown provider error.'));
       const elapsed = indicator.elapsedSeconds();
-      const elapsedLabel = elapsed < 1 ? 'меньше 1 сек.' : elapsed + ' сек.';
-      const failureText = 'Не удалось получить ответ от ИИ за ' + elapsedLabel + '\nПричина: ' + reason;
-      await finishGenerationFailure(indicator, failureText, userMessage.id, '🔄 Повторить запрос');
+      const elapsedLabel = elapsed < 1 ? t('менше 1 с', 'under 1 sec') : elapsed + t(' с', ' sec');
+      const failureText = t('Не вдалося отримати відповідь від ШІ за ', 'Could not get an AI response in ') + elapsedLabel + '\n' + t('Причина: ', 'Reason: ') + reason;
+      await finishGenerationFailure(indicator, failureText, userMessage.id, '🔄 ' + t('Повторити запит', 'Retry request'));
       return;
     }
 
@@ -86,18 +87,19 @@
   }
 
   async function handleRegenerateCallback(query, user, data) {
+    const t = (uk, en) => uiText(user, uk, en);
     const match = String(data || '').match(/^regen:([0-9a-f-]{36})$/i);
     const message = query && query.message;
     const userId = query && query.from && query.from.id;
     if (!match || !message || !message.chat || userId == null) {
-      await safeAnswerCallback(query.id, 'Эта кнопка устарела. Отправьте новый запрос.');
+      await safeAnswerCallback(query.id, t('Ця кнопка застаріла. Надішліть новий запит.', 'This button has expired. Send a new request.'));
       return true;
     }
 
     const requestId = match[1];
     const lockKey = String(userId) + ':' + requestId;
     if (pendingRegenerationRequests.has(lockKey)) {
-      await safeAnswerCallback(query.id, 'Этот ответ уже перегенерируется.');
+      await safeAnswerCallback(query.id, t('Цю відповідь уже перегенеровують.', 'This response is already being regenerated.'));
       return true;
     }
 
@@ -114,21 +116,21 @@
       }
     }
     if (!targetChat || promptIndex < 0) {
-      await safeAnswerCallback(query.id, 'Исходный запрос больше не найден. Отправьте его ещё раз.');
+      await safeAnswerCallback(query.id, t('Початковий запит більше не знайдено. Надішліть його ще раз.', 'The original request was not found. Send it again.'));
       return true;
     }
     if (!user.apiKey) {
-      await safeAnswerCallback(query.id, 'API-ключ не настроен. Добавьте его командой /key.');
+      await safeAnswerCallback(query.id, t('API-ключ не налаштовано. Додайте його командою /key.', 'API key is not configured. Add it with /key.'));
       return true;
     }
     if (!checkRateLimit(userId)) {
-      await safeAnswerCallback(query.id, 'Слишком много запросов. Подождите минуту и повторите.');
+      await safeAnswerCallback(query.id, t('Забагато запитів. Зачекайте хвилину й повторіть спробу.', 'Too many requests. Wait one minute and try again.'));
       return true;
     }
 
     pendingRegenerationRequests.add(lockKey);
     try {
-      await safeAnswerCallback(query.id, 'Перегенерирую ответ…');
+      await safeAnswerCallback(query.id, t('Перегенерую відповідь…', 'Regenerating response…'));
       const indicator = await startGenerationIndicator(message.chat.id);
       const promptMessage = targetChat.messages[promptIndex];
       let answer;
@@ -142,9 +144,9 @@
         const reason = sanitizeProviderError(error && error.message || 'Неизвестная ошибка провайдера.');
         const elapsed = indicator.elapsedSeconds();
         const elapsedLabel = elapsed < 1 ? 'меньше 1 сек.' : elapsed + ' сек.';
-        const failureText = 'Не удалось перегенерировать ответ за ' + elapsedLabel +
-          '\nПричина: ' + reason;
-        await finishGenerationFailure(indicator, failureText, requestId, '🔄 Повторить запрос');
+        const failureText = t('Не вдалося перегенерувати відповідь за ', 'Could not regenerate the response in ') + elapsedLabel +
+          '\n' + t('Причина: ', 'Reason: ') + reason;
+        await finishGenerationFailure(indicator, failureText, requestId, '🔄 ' + t('Повторити запит', 'Retry request'));
         return true;
       }
 
@@ -186,9 +188,9 @@
         }
         targetChat.updatedAt = previousUpdatedAt;
         await indicator.finishRich(buildAssistantRichMessage(
-          'Ответ получен, но не удалось сохранить его в историю. Повторите попытку.',
+          t('Відповідь отримано, але не вдалося зберегти її в історії. Спробуйте ще раз.', 'The response was received but could not be saved to history. Please try again.'),
           requestId,
-          '🔄 Повторить запрос'
+          '🔄 ' + t('Повторити запит', 'Retry request')
         ));
         return true;
       }
@@ -214,7 +216,7 @@
       if (Number.isSafeInteger(messageId)) {
         try {
           await editTelegramRichMessage(message.chat.id, messageId, {
-            markdown: 'Новая версия ответа сформирована и отправлена ниже.'
+            markdown: t('Нову версію відповіді сформовано й надіслано нижче.', 'A new version of the response was generated and sent below.')
           });
         } catch {}
       }
