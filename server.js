@@ -336,167 +336,380 @@ async function sendCodeToBot(userId, fileName, code) {
 
 const TERMS_VERSION = '2026-11-26-v2';
 const SUPPORT_CHANNEL_URL = 'https://t.me/TG_Nexus_official';
-const TERMS_URL = new URL('terms.html', WEB_APP_URL.endsWith('/') ? WEB_APP_URL : WEB_APP_URL + '/').toString();
-const PRIVACY_URL = new URL('privacy.html', WEB_APP_URL.endsWith('/') ? WEB_APP_URL : WEB_APP_URL + '/').toString();
 
-function hasAcceptedTerms(targetBot, userId) {
+function getUserRecord(targetBot, userId) {
   try {
     if (!targetBot || !targetBot.store || !targetBot.store.enabled ||
-        typeof targetBot.store.getUser !== 'function') return false;
-    return targetBot.store.getUser(userId).termsAcceptedVersion === TERMS_VERSION;
+        typeof targetBot.store.getUser !== 'function') return null;
+    return targetBot.store.getUser(userId);
   } catch {
-    return false;
+    return null;
   }
 }
 
-async function handleStart(message, targetBot = botChat) {
-  if (!message || !message.chat || message.chat.type !== 'private' ||
-      !message.from || Number(message.chat.id) !== Number(message.from.id)) return;
+function getUserLanguage(targetBot, userId) {
+  const user = getUserRecord(targetBot, userId);
+  return user && (user.language === 'en' || user.language === 'uk') ? user.language : null;
+}
 
-  if (hasAcceptedTerms(targetBot, message.from.id)) {
-    const acceptedRichMessage = {
-      blocks: [
-        { type: 'heading', text: 'Welcome back to TG Nexus!', size: 1 },
-        { type: 'paragraph', text: 'Your current Terms of Service and Privacy Policy are accepted.' },
-        { type: 'paragraph', text: 'Open your AI workspace using the button below.' },
-        {
-          type: 'buttons',
-          align: 'center',
-          buttons: [{ text: 'Open TG Nexus', web_app: { url: WEB_APP_URL }, style: 'success' }]
-        },
-        {
-          type: 'paragraph',
-          text: [
-            '📩 Support: ',
-            { type: 'url', text: 'Nexus Telegram Channel', url: SUPPORT_CHANNEL_URL }
-          ]
-        },
-        { type: 'footer', text: 'Created by Mr tet0r' }
-      ]
-    };
-    if (typeof targetBot.sendRichMessage === 'function') {
-      await targetBot.sendRichMessage(message.chat.id, acceptedRichMessage);
-      return;
-    }
-    const welcome = [
-      '<b>Welcome back to TG Nexus!</b>',
-      '',
-      'Your current Terms of Service and Privacy Policy are accepted.',
-      'Open your AI workspace using the button below.',
-      '',
-      `📩 Support: <a href="${SUPPORT_CHANNEL_URL}">Nexus Telegram Channel</a>`,
-      '',
-      '<b>Created by Mr tet0r</b>'
-    ].join('\n');
-    await targetBot.sendMessage(message.chat.id, welcome, {
-      parse_mode: 'HTML',
-      reply_markup: {
-        inline_keyboard: [[
-          { text: 'Open TG Nexus', web_app: { url: WEB_APP_URL } }
-        ]]
-      }
-    });
+function hasAcceptedTerms(targetBot, userId) {
+  const user = getUserRecord(targetBot, userId);
+  return Boolean(user && user.termsAcceptedVersion === TERMS_VERSION);
+}
+
+function localizedDocumentUrl(fileName, language) {
+  const base = WEB_APP_URL.endsWith('/') ? WEB_APP_URL : WEB_APP_URL + '/';
+  const target = new URL(fileName, base);
+  target.searchParams.set('lang', language === 'uk' ? 'uk' : 'en');
+  return target.toString();
+}
+
+async function sendRichOrText(targetBot, chatId, richMessage, text, options = {}) {
+  if (targetBot && typeof targetBot.sendRichMessage === 'function') {
+    await targetBot.sendRichMessage(chatId, richMessage);
     return;
   }
+  if (targetBot && typeof targetBot.sendMessage === 'function') {
+    await targetBot.sendMessage(chatId, text, options);
+  }
+}
 
+async function answerTelegramCallback(query, text) {
+  if (!query || typeof query.id !== 'string') return;
+  try {
+    await telegramApi('answerCallbackQuery', {
+      callback_query_id: query.id,
+      text: String(text || '').slice(0, 180)
+    });
+  } catch {
+    // Callback acknowledgements must not prevent the actual state transition.
+  }
+}
+
+async function sendLanguagePicker(chatId, targetBot, currentLanguage = null) {
+  const heading = currentLanguage === 'uk' ? 'Мова інтерфейсу TG Nexus' : 'TG Nexus language';
+  const description = currentLanguage === 'uk'
+    ? 'Оберіть мову, якою бот показуватиме повідомлення та меню.'
+    : 'Choose the language used for bot messages and menus.';
   const richMessage = {
     blocks: [
-      { type: 'heading', text: 'Welcome to TG Nexus!', size: 1 },
-      { type: 'paragraph', text: 'Your AI workspace is ready.' },
-      { type: 'paragraph', text: 'Before using TG Nexus, please review and accept the documents below.' },
+      { type: 'heading', text: heading, size: 1 },
+      { type: 'paragraph', text: description },
       {
         type: 'buttons',
         align: 'center',
         buttons: [
-          { text: 'Terms of Service', url: TERMS_URL, style: 'primary' },
-          { text: 'Privacy Policy', url: PRIVACY_URL, style: 'primary' }
+          { text: currentLanguage === 'en' ? '✓ English' : 'English', callback_data: 'language:set:en', style: currentLanguage === 'en' ? 'success' : 'primary' },
+          { text: currentLanguage === 'uk' ? '✓ Українська' : 'Українська', callback_data: 'language:set:uk', style: currentLanguage === 'uk' ? 'success' : 'primary' }
         ]
       },
-      { type: 'heading', text: 'Important:', size: 2 },
-      { type: 'paragraph', text: '• Your prompts and uploaded files may be sent to the AI provider you select.' },
-      { type: 'paragraph', text: '• External AI providers have their own terms and data-handling rules.' },
-      { type: 'paragraph', text: '• AI-generated content may be inaccurate. Verify important information.' },
-      { type: 'paragraph', text: '• Do not submit sensitive personal information.' },
+      { type: 'footer', text: 'TG Nexus · Created by Mr tet0r' }
+    ]
+  };
+  const text = heading + '\n\n' + description;
+  await sendRichOrText(targetBot, chatId, richMessage, text, {
+    reply_markup: {
+      inline_keyboard: [[
+        { text: currentLanguage === 'en' ? '✓ English' : 'English', callback_data: 'language:set:en' },
+        { text: currentLanguage === 'uk' ? '✓ Українська' : 'Українська', callback_data: 'language:set:uk' }
+      ]]
+    }
+  });
+}
+
+async function sendTermsPrompt(message, targetBot, language) {
+  const uk = language === 'uk';
+  const termsUrl = localizedDocumentUrl('terms.html', language);
+  const privacyUrl = localizedDocumentUrl('privacy.html', language);
+  const copy = uk ? {
+    title: 'Вітаємо в TG Nexus!',
+    ready: 'Ваш робочий простір зі штучним інтелектом готовий.',
+    intro: 'Перш ніж користуватися TG Nexus, перегляньте та прийміть наведені нижче документи.',
+    terms: 'Умови використання',
+    privacy: 'Політика конфіденційності',
+    important: 'Важливо:',
+    points: [
+      'Ваші запити та завантажені файли можуть передаватися вибраному вами постачальнику ШІ.',
+      'Зовнішні постачальники ШІ мають власні умови та правила обробки даних.',
+      'Відповіді ШІ можуть бути неточними. Перевіряйте важливу інформацію.',
+      'Не надсилайте конфіденційні персональні дані.'
+    ],
+    consent: 'Натискаючи «Прийняти та продовжити», ви підтверджуєте, що прочитали й приймаєте чинні Умови використання та Політику конфіденційності (версія ' + TERMS_VERSION + ').',
+    accept: 'Прийняти та продовжити',
+    decline: 'Відхилити',
+    support: 'Канал підтримки Nexus'
+  } : {
+    title: 'Welcome to TG Nexus!',
+    ready: 'Your AI workspace is ready.',
+    intro: 'Before using TG Nexus, please review and accept the documents below.',
+    terms: 'Terms of Service',
+    privacy: 'Privacy Policy',
+    important: 'Important:',
+    points: [
+      'Your prompts and uploaded files may be sent to the AI provider you select.',
+      'External AI providers have their own terms and data-handling rules.',
+      'AI-generated content may be inaccurate. Verify important information.',
+      'Do not submit sensitive personal information.'
+    ],
+    consent: 'By pressing “Accept & Continue”, you confirm that you have read and agree to the current Terms of Service and Privacy Policy (version ' + TERMS_VERSION + ').',
+    accept: 'Accept & Continue',
+    decline: 'Decline',
+    support: 'Nexus Telegram Channel'
+  };
+  const richMessage = {
+    blocks: [
+      { type: 'heading', text: copy.title, size: 1 },
+      { type: 'paragraph', text: copy.ready },
+      { type: 'paragraph', text: copy.intro },
       {
-        type: 'paragraph',
-        text: [
-          'By pressing ',
-          { type: 'bold', text: 'Accept & Continue' },
-          ', you confirm that you have read and agree to the current Terms of Service and Privacy Policy (version ',
-          TERMS_VERSION,
-          ').'
+        type: 'buttons',
+        align: 'center',
+        buttons: [
+          { text: copy.terms, url: termsUrl, style: 'primary' },
+          { text: copy.privacy, url: privacyUrl, style: 'primary' }
         ]
+      },
+      { type: 'heading', text: copy.important, size: 2 },
+      ...copy.points.map((point) => ({ type: 'paragraph', text: '• ' + point })),
+      { type: 'paragraph', text: copy.consent },
+      {
+        type: 'buttons',
+        align: 'center',
+        buttons: [{ text: copy.accept, callback_data: 'terms:accept:' + TERMS_VERSION, style: 'success' }]
       },
       {
         type: 'buttons',
         align: 'center',
-        buttons: [{
-          text: 'Accept & Continue',
-          callback_data: 'terms:accept:' + TERMS_VERSION,
-          style: 'success'
-        }]
-      },
-      {
-        type: 'buttons',
-        align: 'center',
-        buttons: [{
-          text: 'Decline',
-          callback_data: 'terms:decline:' + TERMS_VERSION,
-          style: 'danger'
-        }]
+        buttons: [{ text: copy.decline, callback_data: 'terms:decline:' + TERMS_VERSION, style: 'danger' }]
       },
       { type: 'footer', text: 'Created by Mr tet0r' },
       {
         type: 'paragraph',
         text: [
           '📩 Support: ',
-          { type: 'url', text: 'Nexus Telegram Channel', url: SUPPORT_CHANNEL_URL }
+          { type: 'url', text: copy.support, url: SUPPORT_CHANNEL_URL }
         ]
       }
     ]
   };
-
-  if (typeof targetBot.sendRichMessage === 'function') {
-    await targetBot.sendRichMessage(message.chat.id, richMessage);
-    return;
-  }
-
   const text = [
-    '<b>Welcome to TG Nexus!</b>',
+    '<b>' + copy.title + '</b>',
     '',
-    'Your AI workspace is ready.',
+    copy.ready,
     '',
-    'Before using TG Nexus, please review and accept the documents below.',
+    copy.intro,
     '',
-    `📄 <a href="${TERMS_URL}">Terms of Service</a>`,
-    `🔒 <a href="${PRIVACY_URL}">Privacy Policy</a>`,
+    '📄 <a href="' + termsUrl + '">' + copy.terms + '</a>',
+    '🔒 <a href="' + privacyUrl + '">' + copy.privacy + '</a>',
     '',
-    '<b>Important:</b>',
-    '• Your prompts and uploaded files may be sent to the AI provider you select.',
-    '• External AI providers have their own terms and data-handling rules.',
-    '• AI-generated content may be inaccurate. Verify important information.',
-    '• Do not submit sensitive personal information.',
+    '<b>' + copy.important + '</b>',
+    ...copy.points.map((point) => '• ' + point),
     '',
-    `By pressing <b>Accept &amp; Continue</b>, you confirm that you have read and agree to the current Terms of Service and Privacy Policy (version ${TERMS_VERSION}).`,
+    copy.consent,
     '',
     '<b>Created by Mr tet0r</b>',
-    `📩 Support: <a href="${SUPPORT_CHANNEL_URL}">Nexus Telegram Channel</a>`
+    '📩 <a href="' + SUPPORT_CHANNEL_URL + '">' + copy.support + '</a>'
   ].join('\n');
-
-  await targetBot.sendMessage(message.chat.id, text, {
+  await sendRichOrText(targetBot, message.chat.id, richMessage, text, {
     parse_mode: 'HTML',
     reply_markup: {
       inline_keyboard: [
         [
-          { text: 'Terms of Service', url: TERMS_URL },
-          { text: 'Privacy Policy', url: PRIVACY_URL }
+          { text: copy.terms, url: termsUrl },
+          { text: copy.privacy, url: privacyUrl }
         ],
-        [{ text: 'Accept & Continue', callback_data: 'terms:accept:' + TERMS_VERSION }],
-        [{ text: 'Decline', callback_data: 'terms:decline:' + TERMS_VERSION }]
+        [{ text: copy.accept, callback_data: 'terms:accept:' + TERMS_VERSION }],
+        [{ text: copy.decline, callback_data: 'terms:decline:' + TERMS_VERSION }]
       ]
     }
   });
 }
+
+async function sendWelcome(message, targetBot, language) {
+  const uk = language === 'uk';
+  const copy = uk ? {
+    title: 'З поверненням до TG Nexus!',
+    accepted: 'Чинні Умови використання та Політика конфіденційності прийняті.',
+    open: 'Відкрийте робочий простір ШІ за допомогою кнопки нижче.',
+    openButton: 'Відкрити TG Nexus',
+    change: 'Змінити мову',
+    support: 'Канал підтримки Nexus Telegram'
+  } : {
+    title: 'Welcome back to TG Nexus!',
+    accepted: 'Your current Terms of Service and Privacy Policy are accepted.',
+    open: 'Open your AI workspace using the button below.',
+    openButton: 'Open TG Nexus',
+    change: 'Change language',
+    support: 'Nexus Telegram Channel'
+  };
+  const richMessage = {
+    blocks: [
+      { type: 'heading', text: copy.title, size: 1 },
+      { type: 'paragraph', text: copy.accepted },
+      { type: 'paragraph', text: copy.open },
+      {
+        type: 'buttons',
+        align: 'center',
+        buttons: [{ text: copy.openButton, web_app: { url: WEB_APP_URL }, style: 'success' }]
+      },
+      {
+        type: 'buttons',
+        align: 'center',
+        buttons: [{ text: copy.change, callback_data: 'language:choose', style: 'primary' }]
+      },
+      {
+        type: 'paragraph',
+        text: [
+          '📩 Support: ',
+          { type: 'url', text: copy.support, url: SUPPORT_CHANNEL_URL }
+        ]
+      },
+      { type: 'footer', text: 'Created by Mr tet0r' }
+    ]
+  };
+  const text = '<b>' + copy.title + '</b>\n\n' + copy.accepted + '\n' + copy.open +
+    '\n\n<b>Created by Mr tet0r</b>';
+  await sendRichOrText(targetBot, message.chat.id, richMessage, text, {
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [
+        [{ text: copy.openButton, web_app: { url: WEB_APP_URL } }],
+        [{ text: copy.change, callback_data: 'language:choose' }]
+      ]
+    }
+  });
+}
+
+async function handleStart(message, targetBot = botChat) {
+  if (!message || !message.chat || message.chat.type !== 'private' ||
+      !message.from || Number(message.chat.id) !== Number(message.from.id)) return;
+
+  const user = getUserRecord(targetBot, message.from.id);
+  const language = user && (user.language === 'en' || user.language === 'uk') ? user.language : null;
+  if (!language) {
+    await sendLanguagePicker(message.chat.id, targetBot);
+    return;
+  }
+  if (user && user.termsAcceptedVersion === TERMS_VERSION) {
+    await sendWelcome(message, targetBot, language);
+    return;
+  }
+  await sendTermsPrompt(message, targetBot, language);
+}
+
+async function handleLanguageCallback(query, targetBot) {
+  const data = String(query && query.data || '');
+  if (!data.startsWith('language:')) return false;
+  const message = query.message;
+  const userId = query.from && query.from.id;
+  if (!message || !message.chat || message.chat.type !== 'private' ||
+      userId == null || Number(message.chat.id) !== Number(userId)) {
+    await answerTelegramCallback(query, 'Please use language settings in your private chat.');
+    return true;
+  }
+  if (data === 'language:choose') {
+    const language = getUserLanguage(targetBot, userId);
+    await answerTelegramCallback(query, language === 'uk' ? 'Оберіть мову.' : 'Choose a language.');
+    await sendLanguagePicker(message.chat.id, targetBot, language);
+    return true;
+  }
+  const match = data.match(/^language:set:(en|uk)$/);
+  if (!match) {
+    await answerTelegramCallback(query, 'This language button is no longer valid. Send /start again.');
+    return true;
+  }
+  const user = getUserRecord(targetBot, userId);
+  if (!user || !targetBot.store || typeof targetBot.store.save !== 'function') {
+    await answerTelegramCallback(query, 'Secure storage is unavailable. Please try again later.');
+    return true;
+  }
+  const previousLanguage = user.language;
+  user.language = match[1];
+  try {
+    targetBot.store.save();
+  } catch {
+    if (previousLanguage === undefined) delete user.language;
+    else user.language = previousLanguage;
+    await answerTelegramCallback(query, match[1] === 'uk'
+      ? 'Не вдалося зберегти мову. Спробуйте ще раз.'
+      : 'Could not save your language. Please try again.');
+    return true;
+  }
+  const language = match[1];
+  await answerTelegramCallback(query, language === 'uk' ? 'Мову збережено.' : 'Language saved.');
+  if (user.termsAcceptedVersion === TERMS_VERSION) {
+    await sendWelcome(message, targetBot, language);
+  } else {
+    await sendTermsPrompt(message, targetBot, language);
+  }
+  return true;
+}
+
+async function handleTermsCallback(query, targetBot) {
+  const data = String(query && query.data || '');
+  if (!data.startsWith('terms:')) return false;
+  const match = data.match(/^terms:(accept|decline):([A-Za-z0-9._-]{1,40})$/);
+  const message = query.message;
+  const userId = query.from && query.from.id;
+  if (!match || match[2] !== TERMS_VERSION) {
+    await answerTelegramCallback(query, 'This consent button is outdated. Send /start to get the current version.');
+    if (message && message.chat) {
+      await handleStart({ chat: message.chat, from: query.from }, targetBot);
+    }
+    return true;
+  }
+  if (!message || !message.chat || message.chat.type !== 'private' ||
+      userId == null || Number(message.chat.id) !== Number(userId)) {
+    await answerTelegramCallback(query, 'Please accept the terms in your private chat.');
+    return true;
+  }
+  const user = getUserRecord(targetBot, userId);
+  const language = user && user.language === 'uk' ? 'uk' : 'en';
+  const uk = language === 'uk';
+  if (match[1] === 'decline') {
+    await answerTelegramCallback(query, uk ? 'Ви відхилили умови.' : 'You declined the current terms.');
+    const text = uk
+      ? 'Доступ до TG Nexus не надано, оскільки Умови використання та Політику конфіденційності відхилено. Перегляньте документи й надішліть /start, щоб спробувати знову.'
+      : 'Access to TG Nexus is not enabled because the Terms of Service and Privacy Policy were declined. You can review them and send /start again.';
+    await targetBot.sendMessage(message.chat.id, text);
+    return true;
+  }
+  if (!user || !targetBot.store || typeof targetBot.store.save !== 'function') {
+    await answerTelegramCallback(query, uk ? 'Захищене сховище недоступне.' : 'Secure storage is unavailable.');
+    return true;
+  }
+  const previousVersion = user.termsAcceptedVersion;
+  const previousAcceptedAt = user.termsAcceptedAt;
+  user.termsAcceptedVersion = TERMS_VERSION;
+  if (previousVersion !== TERMS_VERSION || !previousAcceptedAt) {
+    user.termsAcceptedAt = new Date().toISOString();
+  }
+  try {
+    targetBot.store.save();
+  } catch {
+    if (previousVersion === undefined) delete user.termsAcceptedVersion;
+    else user.termsAcceptedVersion = previousVersion;
+    if (previousAcceptedAt === undefined) delete user.termsAcceptedAt;
+    else user.termsAcceptedAt = previousAcceptedAt;
+    await answerTelegramCallback(query, uk ? 'Не вдалося зберегти згоду. Спробуйте ще раз.' : 'Could not save your acceptance. Please try again.');
+    return true;
+  }
+  let trialReady = true;
+  try {
+    if (typeof targetBot.ensureTrial === 'function') await targetBot.ensureTrial(userId);
+  } catch {
+    trialReady = false;
+  }
+  await answerTelegramCallback(query, uk ? 'Згоду збережено.' : 'Acceptance saved.');
+  if (!trialReady) {
+    await targetBot.sendMessage(message.chat.id, uk
+      ? 'Згоду збережено, але не вдалося активувати 12-денний пробний період PRO. Надішліть /pro, щоб спробувати знову.'
+      : 'Your acceptance was saved, but the 12-day PRO trial could not be activated. Send /pro to try again.');
+  }
+  await sendWelcome(message, targetBot, language);
+  return true;
+}
+
 async function processTelegramUpdate(update, targetBot = botChat) {
   if (update && update.pre_checkout_query) {
     if (!targetBot || typeof targetBot.handlePreCheckoutQuery !== 'function') {
@@ -507,9 +720,10 @@ async function processTelegramUpdate(update, targetBot = botChat) {
   }
   const callbackQuery = update && update.callback_query;
   if (callbackQuery) {
-    const callbackData = typeof callbackQuery.data === 'string' ? callbackQuery.data : '';
+    if (await handleLanguageCallback(callbackQuery, targetBot)) return;
+    if (await handleTermsCallback(callbackQuery, targetBot)) return;
     const callbackUserId = callbackQuery.from && callbackQuery.from.id;
-    if (!callbackData.startsWith('terms:') && !hasAcceptedTerms(targetBot, callbackUserId)) {
+    if (!hasAcceptedTerms(targetBot, callbackUserId)) {
       const callbackMessage = callbackQuery.message;
       await handleStart({
         chat: callbackMessage && callbackMessage.chat,
@@ -517,7 +731,7 @@ async function processTelegramUpdate(update, targetBot = botChat) {
       }, targetBot);
       return;
     }
-    if (!callbackData.startsWith('terms:') && targetBot && typeof targetBot.ensureTrial === 'function') {
+    if (targetBot && typeof targetBot.ensureTrial === 'function') {
       await targetBot.ensureTrial(callbackUserId);
     }
     if (targetBot && typeof targetBot.handleCallbackQuery === 'function') {
@@ -529,9 +743,12 @@ async function processTelegramUpdate(update, targetBot = botChat) {
   if (!message) return;
   const text = typeof message.text === 'string' ? message.text.trim() : '';
   if (/^\/start(?:@\w+)?(?:\s|$)/i.test(text)) {
-    if (hasAcceptedTerms(targetBot, message.from && message.from.id) &&
-        typeof targetBot.ensureTrial === 'function') await targetBot.ensureTrial(message.from.id);
     await handleStart(message, targetBot);
+    return;
+  }
+  if (/^\/language(?:@\w+)?(?:\s|$)/i.test(text) &&
+      message.chat && message.chat.type === 'private' && message.from) {
+    await sendLanguagePicker(message.chat.id, targetBot, getUserLanguage(targetBot, message.from.id));
     return;
   }
   if (message.chat && message.chat.type === 'private' && message.from &&
@@ -547,8 +764,10 @@ async function processTelegramUpdate(update, targetBot = botChat) {
   }
   if (/^\/help(?:@\w+)?(?:\s|$)/i.test(text) &&
       message.chat && message.chat.type === 'private') {
-    await targetBot.sendMessage(message.chat.id,
-      'Use the Mini App to open TG Nexus. For help, contact the Nexus Telegram Channel.');
+    const language = getUserLanguage(targetBot, message.from && message.from.id);
+    await targetBot.sendMessage(message.chat.id, language === 'uk'
+      ? 'Відкрийте TG Nexus через мінізастосунок. Для допомоги зверніться до офіційного каналу Nexus.'
+      : 'Use the Mini App to open TG Nexus. For help, contact the Nexus Telegram Channel.');
     return;
   }
   await targetBot.handleMessage(message);
