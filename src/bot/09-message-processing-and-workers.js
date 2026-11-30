@@ -228,14 +228,14 @@
   async function processMessage(message, parsed, text, imageAttachment = null) {
     const chatId = message.chat.id;
     const command = parsed && parsed.name;
+    let localeUser = null;
+    try { if (store.enabled) localeUser = store.getUser(message.from.id); } catch {}
+    const t = (uk, en) => uiText(localeUser, uk, en);
 
     if (command === 'start' || command === 'help') return false;
     if (command === 'cancel') {
       const inputKey = String(message.from.id);
-      let user = null;
-      if (store.enabled) {
-        try { user = store.getUser(message.from.id); } catch {}
-      }
+      let user = localeUser;
       const promptPending = !!(user && user.pendingSystemPromptInput);
       const timeoutPending = pendingTimeoutInput.has(inputKey);
       const modelSearchPending = pendingModelCatalogSearches.has(inputKey) ||
@@ -257,14 +257,14 @@
       }
       pendingTimeoutInput.delete(inputKey);
       const notice = adminInputPending
-        ? 'Ввод админ-панели отменён.'
+        ? t('Введення даних адмін-панелі скасовано.', 'Admin panel input cancelled.')
         : promptPending
-        ? 'Ввод инструкции ИИ отменён.'
+        ? t('Введення інструкції ШІ скасовано.', 'AI instruction input cancelled.')
         : timeoutPending
-          ? 'Ввод тайм-аута отменён.'
+          ? t('Введення тайм-ауту скасовано.', 'Timeout input cancelled.')
           : modelSearchPending
-            ? 'Поиск модели отменён.'
-            : 'Сейчас нет активного ввода настройки.';
+            ? t('Пошук моделі скасовано.', 'Model search cancelled.')
+            : t('Наразі немає активного введення налаштувань.', 'There is no active settings input right now.');
       await sendText(chatId, notice);
       return true;
     }
@@ -273,25 +273,51 @@
       return true;
     }
     if (command === 'info') {
-      await sendText(chatId,
-        '/start — показать кнопку мини-приложения\n' +
-        '/help — краткая справка\n' +
-        '/chat — показать список всех чатов\n' +
-        '/add_chat [название] — создать чат и сделать его активным\n' +
-        '/chat_equip [название чата] — выбрать существующий чат\n' +
-        '/info — список команд\n' +
-        '/provider [ID] — выбрать API-провайдера\n' +
-        '/key [ключ провайдера] — сохранить API-ключ\n' +
-        '/model [ID модели] — выбрать вручную; без аргумента открыть каталог\n' +
-        '/test — проверить реальный запрос к API\n' +
-        '/version — показать версию backend\n' +
-        '/settings — показать настройки ИИ и открыть Mini App\n' +
-        '/pro — тарифы TG Nexus PRO\n' +
-        '/mypro — статус и срок PRO\n' +
-        '/promocode CODE — активировать промокод\n' +
-        '/paysupport — помощь с платежами\n' +
-        '/cancel — отменить текущий ввод настройки\n\n' +
-        'Created tet0r');
+      const ukrainian = [
+        '/start — почати роботу та вибрати мову',
+        '/language — змінити мову',
+        '/help — коротка довідка',
+        '/chat — список усіх чатів',
+        '/add_chat [назва] — створити й активувати чат',
+        '/chat_equip [назва чату] — вибрати наявний чат',
+        '/info — список команд',
+        '/provider [ID] — вибрати API-постачальника',
+        '/key [ключ] — зберегти API-ключ',
+        '/model [ID] — вибрати модель вручну; без аргументу відкрити каталог',
+        '/test — перевірити реальний запит до API',
+        '/version — версія backend',
+        '/settings — налаштування ШІ та Mini App',
+        '/pro — тарифи TG Nexus PRO',
+        '/mypro — статус і строк PRO',
+        '/promocode CODE — активувати промокод',
+        '/paysupport — допомога з платежами',
+        '/cancel — скасувати поточне введення',
+        '',
+        'Created by Mr tet0r'
+      ].join('\n');
+      const english = [
+        '/start — begin and choose a language',
+        '/language — change the language',
+        '/help — short help',
+        '/chat — list all chats',
+        '/add_chat [name] — create and activate a chat',
+        '/chat_equip [chat name] — switch to an existing chat',
+        '/info — list commands',
+        '/provider [ID] — select an API provider',
+        '/key [key] — save an API key',
+        '/model [ID] — select a model manually; without an argument, open the catalogue',
+        '/test — test a real API request',
+        '/version — backend version',
+        '/settings — AI settings and Mini App',
+        '/pro — TG Nexus PRO plans',
+        '/mypro — PRO status and expiry',
+        '/promocode CODE — redeem a promo code',
+        '/paysupport — payment support',
+        '/cancel — cancel the current input',
+        '',
+        'Created by Mr tet0r'
+      ].join('\n');
+      await sendText(chatId, t(ukrainian, english));
       return true;
     }
     if (command === 'key') {
@@ -301,11 +327,11 @@
     if (command && !['chat', 'add_chat', 'chat_equip', 'model', 'settings', 'provider', 'test',
       'terms', 'pro', 'mypro', 'promocode', 'paysupport', 'refund',
       'promo_create', 'promo_disable', 'promo_list'].includes(command)) {
-      await sendText(chatId, 'Неизвестная команда. Используйте /info для списка команд.');
+      await sendText(chatId, t('Невідома команда. Використайте /info, щоб переглянути список команд.', 'Unknown command. Use /info to view the command list.'));
       return true;
     }
     if (!store.enabled) {
-      await sendText(chatId, 'Безопасное хранилище не настроено на сервере. Обратитесь к администратору.');
+      await sendText(chatId, t('Захищене сховище не налаштовано на сервері. Зверніться до адміністратора.', 'Secure storage is not configured on the server. Contact the administrator.'));
       return true;
     }
 
@@ -314,7 +340,7 @@
       user = store.getUser(message.from.id);
       user.id = String(message.from.id);
     } catch {
-      await sendText(chatId, 'Не удалось открыть зашифрованное хранилище. Обратитесь к администратору.');
+      await sendText(chatId, t('Не вдалося відкрити зашифроване сховище. Зверніться до адміністратора.', 'Could not open encrypted storage. Contact the administrator.'));
       return true;
     }
 
@@ -513,7 +539,7 @@
         return true;
       }
       if (parsed) {
-        await sendText(chatId, 'Неизвестная команда. Используйте /info для списка команд.');
+        await sendText(chatId, t('Невідома команда. Використайте /info, щоб переглянути список команд.', 'Unknown command. Use /info to view the command list.'));
         return true;
       }
       await handleUserMessage(message, user, text, imageAttachment);
