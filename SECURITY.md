@@ -1,6 +1,6 @@
 # Security
 
-TG Nexus primarily runs as a Telegram bot. The full browser Mini App, browser chat UI and Telegram SecureStorage integration remain removed. A separate client-side JavaScript sandbox is served at `/sandbox`; it is not a chat Mini App.
+TG Nexus primarily runs as a Telegram bot. The full browser Mini App, browser chat UI and Telegram SecureStorage integration remain removed. A small browser-based local executor is available for the AI sandbox tool; it is not a chat Mini App or a user-facing code editor.
 
 ## Data and credentials
 
@@ -13,17 +13,18 @@ TG Nexus primarily runs as a Telegram bot. The full browser Mini App, browser ch
 ## Telegram and HTTP endpoints
 
 - The webhook validates Telegram's configured secret-token header before processing updates.
-- The retained legacy /api/sync, /api/web-search and /api/send-code endpoints require signed Telegram initData, enforce request-size and rate limits, and apply the configured origin allowlist where applicable. No active browser frontend is shipped with this repository.
+- The retained legacy /api/sync, /api/web-search and /api/send-code endpoints require signed Telegram initData, enforce request-size and rate limits, and apply the configured origin allowlist where applicable. The separate /sandbox-agent page is a narrow device executor, not a chat frontend; its API uses one-time pairing and a bearer session.
 - The bot's normal AI web-search tool runs server-side. WEB_SEARCH_API_KEY, when configured, is not sent to the model or exposed in bot replies.
 - HTTP security headers, HTTPS endpoint validation and bounded request handling are applied by the server.
 
-## Client-side JavaScript sandbox
+## AI local JavaScript sandbox
 
-- The server only serves the page, editor script and isolated runtime. Code and output are exchanged between browsing contexts on the user's device and are not posted to Render, Telegram or an AI provider.
-- User code runs in a dedicated Worker created by a separate iframe with `sandbox="allow-scripts"` and without `allow-same-origin`. The iframe has an opaque origin and cannot read the parent page's DOM, cookies or origin-bound storage.
-- The runtime Content Security Policy sets `connect-src 'none'` and allows only a blob-backed Worker. Network requests, child frames, forms, WebSockets, XHR, WebRTC and storage APIs are blocked or withheld.
-- The parent and runtime communicate through a one-run `MessageChannel`. The page limits code to 50,000 characters and output to 10,000 characters. Execution is limited to 60 seconds; timeout terminates the Worker and removes the iframe.
-- This is browser-level isolation, not an operating-system virtual machine. Code can still consume CPU and memory while running. It is not intended for native binaries or as a substitute for OS-level isolation.
+- The AI backend receives the model's proposed JavaScript, places the task in an in-memory per-user queue and sends it to the paired browser executor. The server does not evaluate or run the JavaScript. The execution result is returned to the backend so it can be supplied to the model as a tool result; therefore the code and result do transit the service, but are not written to application logs or persistent storage by the executor.
+- Device pairing uses a cryptographically random, one-time ticket with a five-minute lifetime. The ticket is consumed on connection and exchanged for a random bearer session token. Each user has one active executor session; disabling the sandbox revokes the session and pending work.
+- User code runs in a dedicated Worker created inside a separate iframe with `sandbox="allow-scripts"` and without `allow-same-origin`. The iframe has an opaque origin and cannot read the parent page's DOM, cookies or origin-bound storage.
+- The runtime Content Security Policy sets `connect-src 'none'` and allows only a blob-backed Worker. Network requests, child frames, forms, WebSockets, XHR, WebRTC and storage APIs are blocked or withheld in the execution context. The trusted executor page uses same-origin requests only for task polling and result delivery.
+- The parent page and runtime communicate through a one-run `MessageChannel`. Code is limited to 50,000 characters, output to 10,000 characters, and execution time follows the user's sandbox timeout (up to 3,600 seconds). On timeout, the executor terminates the Worker and removes the iframe. A heartbeat runs every five seconds; when the session is revoked or the tab stops checking in, the executor terminates the active Worker and the backend resolves the pending tool call as offline.
+- This is browser-level isolation, not an operating-system virtual machine. Code can still consume CPU and memory while running. The user must keep the executor tab open while the AI needs it. Do not treat it as a safe place for native binaries or as a substitute for OS-level isolation.
 
 ## Operational guidance
 

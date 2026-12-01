@@ -6,6 +6,7 @@ const path = require('node:path');
 const http = require('node:http');
 const { URL } = require('node:url');
 const { createBotChat, BOT_COMMANDS } = require('./bot-chat');
+const { createLocalSandboxAgent } = require('./local-sandbox-agent');
 const WEB_SEARCH = require('./web-search');
 
 const BOT_TOKEN = process.env.BOT_TOKEN || '';
@@ -27,13 +28,16 @@ const WEBHOOK_SECRET = configuredWebhookSecret
   : crypto.randomBytes(32).toString('hex');
 const PORT = Number(process.env.PORT || 10000);
 
+const localSandboxAgent = createLocalSandboxAgent();
+
 const botChat = createBotChat({
   botToken: BOT_TOKEN,
   apiBaseUrl: process.env.AI_API_BASE_URL,
   defaultModel: process.env.AI_DEFAULT_MODEL,
   encryptionKey: process.env.BOT_DATA_ENCRYPTION_KEY,
   dataDir: process.env.DATA_DIR,
-  webAppUrl: WEB_APP_URL
+  webAppUrl: WEB_APP_URL,
+  localSandboxAgent
 });
 
 const MAX_TELEGRAM_FILE_BYTES = 50 * 1024 * 1024;
@@ -73,6 +77,13 @@ function parseAllowedOrigins(value) {
 }
 
 const allowedOrigins = parseAllowedOrigins(process.env.ALLOWED_ORIGINS);
+for (const candidate of [process.env.PUBLIC_BASE_URL, process.env.RENDER_EXTERNAL_URL]) {
+  if (!candidate) continue;
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'https:') allowedOrigins.add(parsed.origin);
+  } catch {}
+}
 
 if (WEBHOOK_SECRET.length < 32 || WEBHOOK_SECRET.length > 256 ||
     !/^[A-Za-z0-9_-]+$/.test(WEBHOOK_SECRET)) {
@@ -102,8 +113,8 @@ function applyCors(req, res) {
 
   res.setHeader('access-control-allow-origin', origin);
   res.setHeader('vary', 'Origin');
-  res.setHeader('access-control-allow-methods', 'POST, OPTIONS');
-  res.setHeader('access-control-allow-headers', 'Content-Type');
+  res.setHeader('access-control-allow-methods', 'GET, POST, OPTIONS');
+  res.setHeader('access-control-allow-headers', 'Content-Type, Authorization');
   res.setHeader('access-control-max-age', '600');
   return true;
 }
@@ -909,7 +920,7 @@ async function handleWebSearch(req, res, bot = botChat, dependencies = {}) {
 
   let payload;
   try {
-    payload = parseJson(await readBody(req, 16 * 1024));
+    payload = parseJson(await readBody(req, 64 * 1024));
   } catch (error) {
     return json(res, error.status || 400, {
       ok: false,
@@ -1119,14 +1130,30 @@ function scheduleWebhookMaintenance(attempt = 0) {
 
 
 const SANDBOX_ASSETS = Object.freeze({
-  '/sandbox': { file: 'sandbox.html', type: 'text/html; charset=utf-8', frameable: false,
-    csp: "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'none'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" },
-  '/sandbox.html': { file: 'sandbox.html', type: 'text/html; charset=utf-8', frameable: false,
-    csp: "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'none'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" },
-  '/sandbox-ui.js': { file: 'sandbox-ui.js', type: 'text/javascript; charset=utf-8', frameable: false,
-    csp: "default-src 'none'; frame-ancestors 'none'" },
-  '/sandbox-runtime.html': { file: 'sandbox-runtime.html', type: 'text/html; charset=utf-8', frameable: true,
-    csp: "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'none'; connect-src 'none'; img-src data:; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; worker-src blob:; media-src 'none'; font-src 'none'; frame-ancestors 'self'" }
+  '/sandbox-agent': {
+    file: 'sandbox-agent.html',
+    type: 'text/html; charset=utf-8',
+    frameable: false,
+    csp: "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  },
+  '/sandbox-agent.html': {
+    file: 'sandbox-agent.html',
+    type: 'text/html; charset=utf-8',
+    frameable: false,
+    csp: "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src 'self'; frame-src 'self'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  },
+  '/sandbox-agent.js': {
+    file: 'sandbox-agent.js',
+    type: 'text/javascript; charset=utf-8',
+    frameable: false,
+    csp: "default-src 'none'; script-src 'self'; connect-src 'self'; frame-src 'self'; frame-ancestors 'none'"
+  },
+  '/sandbox-runtime.html': {
+    file: 'sandbox-runtime.html',
+    type: 'text/html; charset=utf-8',
+    frameable: true,
+    csp: "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'none'; connect-src 'none'; img-src data:; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; worker-src blob:; media-src 'none'; font-src 'none'; navigate-to 'none'"
+  }
 });
 
 function serveSandboxAsset(res, pathname) {
@@ -1137,7 +1164,7 @@ function serveSandboxAsset(res, pathname) {
     'content-type': asset.type,
     'content-length': body.length,
     'x-content-type-options': 'nosniff',
-    'referrer-policy': 'strict-origin',
+    'referrer-policy': 'no-referrer',
     'cache-control': 'no-store',
     'content-security-policy': asset.csp,
     'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), serial=(), hid=(), clipboard-read=(), clipboard-write=()',
@@ -1147,8 +1174,73 @@ function serveSandboxAsset(res, pathname) {
   return true;
 }
 
+function bearerToken(req) {
+  const match = String(req.headers.authorization || '').match(/^Bearer ([A-Za-z0-9_-]{40,64})$/);
+  return match ? match[1] : '';
+}
+
+async function handleSandboxAgentApi(req, res, pathname, agent) {
+  if (!agent) return json(res, 503, { ok: false, error: 'Локальный исполнитель недоступен.' });
+
+  if (pathname === '/api/sandbox-agent/connect' && req.method === 'POST') {
+    if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+      return json(res, 415, { ok: false, error: 'Ожидается JSON.' });
+    }
+    let payload;
+    try { payload = parseJson(await readBody(req, 2_048)); }
+    catch { return json(res, 400, { ok: false, error: 'Некорректный запрос подключения.' }); }
+    const connected = agent.connect(payload && payload.ticket);
+    if (!connected) return json(res, 401, { ok: false, error: 'Ссылка подключения недействительна или истекла. Создайте новую через /settings.' });
+    return json(res, 200, { ok: true, sessionToken: connected.sessionToken });
+  }
+
+  const token = bearerToken(req);
+  if (!token) return json(res, 401, { ok: false, error: 'Требуется авторизация локального исполнителя.' });
+
+  if (pathname === '/api/sandbox-agent/status' && req.method === 'GET') {
+    if (!agent.isSessionValid(token)) {
+      return json(res, 401, { ok: false, error: 'Сессия локального исполнителя завершена.' });
+    }
+    return json(res, 200, { ok: true, connected: true });
+  }
+
+  if (pathname === '/api/sandbox-agent/next' && req.method === 'GET') {
+    if (typeof agent.isSessionValid !== 'function' || !agent.isSessionValid(token)) {
+      return json(res, 401, { ok: false, error: 'Сессия локального исполнителя истекла.' });
+    }
+    const next = await agent.waitForTask(token, 20_000);
+    return json(res, 200, { ok: true, job: next && next.job ? next.job : null });
+  }
+
+  if (pathname === '/api/sandbox-agent/result' && req.method === 'POST') {
+    if (!/^application\/json(?:\s*;|$)/i.test(req.headers['content-type'] || '')) {
+      return json(res, 415, { ok: false, error: 'Ожидается JSON.' });
+    }
+    let payload;
+    try { payload = parseJson(await readBody(req, 16 * 1024)); }
+    catch { return json(res, 400, { ok: false, error: 'Некорректный результат выполнения.' }); }
+    if (!payload || typeof payload.jobId !== 'string' || typeof payload.output !== 'string') {
+      return json(res, 400, { ok: false, error: 'В результате отсутствуют обязательные поля.' });
+    }
+    const accepted = agent.complete(token, payload.jobId, {
+      status: payload.status,
+      output: payload.output
+    });
+    if (!accepted) return json(res, 404, { ok: false, error: 'Задача уже завершена или больше не существует.' });
+    return json(res, 200, { ok: true });
+  }
+
+  if (pathname === '/api/sandbox-agent/disconnect' && req.method === 'POST') {
+    agent.disconnect(token);
+    return json(res, 200, { ok: true });
+  }
+
+  return json(res, 404, { ok: false, error: 'Not found.' });
+}
+
 function createServer(options = {}) {
   const webhookDependencies = options.webhookDependencies || {};
+  const sandboxAgent = options.localSandboxAgent || localSandboxAgent;
   const webSearchDependencies = options.webSearchDependencies || {};
   const server = http.createServer((req, res) => {
     Promise.resolve().then(async () => {
@@ -1165,6 +1257,9 @@ function createServer(options = {}) {
       }
 
       if (req.method === 'GET' && serveSandboxAsset(res, url.pathname)) return;
+      if (url.pathname.startsWith('/api/sandbox-agent/')) {
+        return handleSandboxAgentApi(req, res, url.pathname, sandboxAgent);
+      }
       if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/health/ready')) {
         const bot = options.botChat || botChat;
         let queue = null;

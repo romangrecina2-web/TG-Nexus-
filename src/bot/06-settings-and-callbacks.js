@@ -180,7 +180,8 @@ const pendingAdminInput = new Map();
       t('Інструкція: ', 'Instructions: ') + (customPrompt ? t('власна', 'custom') : t('за замовчуванням', 'default')),
       '',
       t('Інструменти', 'Tools'),
-      t('Пошук в інтернеті: ', 'Internet search: ') + (settings.internetSearch === true ? t('увімкнено', 'enabled') : t('вимкнено', 'disabled'))
+      t('Пошук в інтернеті: ', 'Internet search: ') + (settings.internetSearch === true ? t('увімкнено', 'enabled') : t('вимкнено', 'disabled')),
+      t('JavaScript-пісочниця для ІІ: ', 'AI JavaScript sandbox: ') + (settings.sandbox === true ? t('увімкнена', 'enabled') : t('вимкнена', 'disabled'))
     ].join('\n');
   }
 
@@ -192,6 +193,8 @@ const pendingAdminInput = new Map();
     const model = currentUserModel(user);
     const modelLabel = model.length > 76 ? model.slice(0, 73) + '…' : model;
     const searchEnabled = settings.internetSearch === true;
+    const sandboxEnabled = settings.sandbox === true;
+    const sandboxConnected = Boolean(options.localSandboxAgent && typeof options.localSandboxAgent.isConnected === 'function' && options.localSandboxAgent.isConnected(user.id));
     const blocks = [
       modelCatalogBlocksHeading(t('Налаштування TG Nexus', 'TG Nexus settings'), 1),
       modelCatalogBlocksHeading(t('Підключення', 'Connection'), 2),
@@ -210,6 +213,10 @@ const pendingAdminInput = new Map();
       modelCatalogBlocksParagraph(
         t('Пошук в інтернеті: ', 'Internet search: ') + (searchEnabled ? t('увімкнено', 'enabled') : t('вимкнено', 'disabled'))
       ),
+      modelCatalogBlocksParagraph(
+        t('Пісочниця для ІІ: ', 'AI sandbox: ') + (sandboxEnabled ? t('дозволена', 'allowed') : t('вимкнена', 'disabled')) +
+        (sandboxEnabled ? ' · ' + (sandboxConnected ? t('пристрій підключено', 'device connected') : t('пристрій не підключено', 'device offline')) : '')
+      ),
       modelCatalogBlocksButtons([
         modelCatalogButton('🤖 ' + t('Модель', 'Model'), 'tn:model', 'primary'),
         modelCatalogButton('🔌 ' + t('Постачальник', 'Provider'), 'tn:providers:0')
@@ -223,7 +230,8 @@ const pendingAdminInput = new Map();
         modelCatalogButton('📝 ' + t('Інструкція', 'Instructions'), 'tn:prompt')
       ]),
       modelCatalogBlocksButtons([
-        modelCatalogButton('🌐 ' + t('Пошук: ', 'Search: ') + (searchEnabled ? 'ON' : 'OFF'), 'tn:search', searchEnabled ? 'success' : 'danger')
+        modelCatalogButton('🌐 ' + t('Пошук: ', 'Search: ') + (searchEnabled ? 'ON' : 'OFF'), 'tn:search', searchEnabled ? 'success' : 'danger'),
+        modelCatalogButton('🧪 ' + t('Пісочниця: ', 'Sandbox: ') + (sandboxEnabled ? 'ON' : 'OFF'), 'tn:sandbox', sandboxEnabled ? 'success' : 'danger')
       ])
     ];
     if (isBillingAdmin(user.id)) {
@@ -420,32 +428,25 @@ const pendingAdminInput = new Map();
         { text: '📝 ' + t('Інструкція', 'Instructions'), callback_data: 'tn:prompt' }
       ],
       [{ text: '🌐 ' + t('Пошук: ', 'Search: ') + (settings.internetSearch === true ? 'ON' : 'OFF'), callback_data: 'tn:search', style: settings.internetSearch === true ? 'success' : 'danger' }],
+      [{ text: '🧪 ' + t('Пісочниця для ІІ: ', 'AI sandbox: ') + (settings.sandbox === true ? 'ON' : 'OFF'), callback_data: 'tn:sandbox', style: settings.sandbox === true ? 'success' : 'danger' }],
       [{ text: '↻ ' + t('Оновити', 'Refresh'), callback_data: 'tn:refresh' }]
     ];
-    const sandboxUrl = getSandboxPageUrl();
-    if (sandboxUrl) rows.push([{ text: '🧪 ' + t('Відкрити локальну пісочницю', 'Open local sandbox'), url: sandboxUrl }]);
     if (isBillingAdmin(user.id)) rows.push([{ text: '🛡️ ' + t('Адмін-панель', 'Admin panel'), callback_data: 'admin:home' }]);
     return { inline_keyboard: rows };
   }
 
 
-  function getSandboxPageUrl() {
-    const configured = String(process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || '').trim();
-    if (!configured) return '';
-    try {
-      const base = new URL(configured);
-      if (base.protocol !== 'https:' || base.username || base.password) return '';
-      return new URL('/sandbox', base).toString();
-    } catch {
-      return '';
-    }
+  function createSandboxAgentUrl(userId) {
+    if (!options.localSandboxAgent || typeof options.localSandboxAgent.createPairingUrl !== 'function') return '';
+    const baseUrl = String(process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || '').trim();
+    return options.localSandboxAgent.createPairingUrl(userId, baseUrl);
   }
 
   function settingsMainReplyMarkup(user) {
-    const rows = [[{ text: '↻ ' + uiText(user, 'Оновити', 'Refresh'), callback_data: 'tn:refresh' }]];
-    const sandboxUrl = getSandboxPageUrl();
-    if (sandboxUrl) rows.push([{ text: '🧪 ' + uiText(user, 'Відкрити локальну пісочницю', 'Open local sandbox'), url: sandboxUrl }]);
-    return { inline_keyboard: rows };
+    return { inline_keyboard: [[{
+      text: '↻ ' + uiText(user, 'Оновити', 'Refresh'),
+      callback_data: 'tn:refresh'
+    }]] };
   }
 
   async function safeAnswerCallback(queryId, text = '') {
@@ -769,24 +770,43 @@ const pendingAdminInput = new Map();
 
     const t = (uk, en) => uiText(user, uk, en);
     const data = query.data;
-    if (['tn:sandbox', 'tn:sandbox:confirm', 'tn:sandbox:cancel'].includes(data)) {
-      const sandboxUrl = getSandboxPageUrl();
-      if (!sandboxUrl) {
-        await safeAnswerCallback(query.id, t('Посилання на браузерну пісочницю ще не налаштовано.', 'The browser sandbox URL is not configured yet.'));
-        return true;
-      }
-      await safeAnswerCallback(query.id, t('Пісочниця відкривається окремою сторінкою у браузері.', 'The sandbox opens in a separate browser page.'));
-      await sendTelegramMessage(message.chat.id,
-        t('Локальна JavaScript-пісочниця: код виконується на вашому пристрої та не надсилається на сервер.', 'Local JavaScript sandbox: code runs on your device and is not sent to the server.'),
-        { reply_markup: { inline_keyboard: [[{ text: t('🧪 Відкрити пісочницю', '🧪 Open sandbox'), url: sandboxUrl }]] } });
-      return true;
-    }
-    const premiumCallback = data === 'tn:search' || data === 'tn:timeout:custom' ||
+    const premiumCallback = data === 'tn:search' || data === 'tn:sandbox' || data === 'tn:timeout:custom' ||
       /^tn:t:(2000|4000|8000|16000|32000)$/.test(data) ||
       /^tn:timeout:(180|300|600|1800|3600|7200)$/.test(data) ||
       /^tn:r:(minimal|low|medium|high|xhigh)$/.test(data);
     if (!hasProAccess(userId) && premiumCallback) {
       await safeAnswerCallback(query.id, t('Придбайте TG Nexus PRO, щоб скористатися цією функцією.', 'Upgrade to TG Nexus PRO to use this feature.'));
+      return true;
+    }
+    if (data === 'tn:sandbox') {
+      const previous = user.settings || {};
+      const enabled = previous.sandbox !== true;
+      if (enabled) {
+        const pairingUrl = createSandboxAgentUrl(userId);
+        if (!pairingUrl) {
+          await safeAnswerCallback(query.id, t('Не вдалося створити посилання підключення. Спробуйте пізніше.', 'Could not create a device pairing link. Try again later.'));
+          return true;
+        }
+        user.settings = { ...previous, sandbox: true, sandboxInternet: false };
+        try { store.save(); } catch (error) {
+          user.settings = previous;
+          throw error;
+        }
+        await renderSettingsCallback(query, user, 'main', t('Інструмент пісочниці дозволено для ІІ.', 'AI sandbox tool enabled.'));
+        await sendTelegramMessage(message.chat.id,
+          t('Пісочницю дозволено для ІІ. Відкрийте посилання, щоб підключити цей пристрій як локальний виконавець. Тримайте вкладку відкритою, поки ІІ має запускати код.', 'The AI sandbox is enabled. Open the link to connect this device as a local executor. Keep the tab open while you want the AI to run code.'),
+          { reply_markup: { inline_keyboard: [[{ text: t('📱 Підключити пристрій', '📱 Connect device'), url: pairingUrl }]] } });
+      } else {
+        user.settings = { ...previous, sandbox: false, sandboxInternet: false };
+        try { store.save(); } catch (error) {
+          user.settings = previous;
+          throw error;
+        }
+        if (options.localSandboxAgent && typeof options.localSandboxAgent.disconnectUser === 'function') {
+          options.localSandboxAgent.disconnectUser(userId);
+        }
+        await renderSettingsCallback(query, user, 'main', t('Інструмент пісочниці для ІІ вимкнено.', 'AI sandbox tool disabled.'));
+      }
       return true;
     }
     const termsMatch = data.match(/^terms:(accept|decline):([A-Za-z0-9._-]{1,40})$/);

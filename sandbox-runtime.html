@@ -1,45 +1,78 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'none'; connect-src 'none'; img-src data:; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; worker-src blob:; media-src 'none'; font-src 'none'; navigate-to 'none'"><title>Isolated JavaScript runtime</title></head><body><script>
 (function(){
-'use strict';if(window.parent===window)return;
-const parentOrigin=(function(){try{return document.referrer?new URL(document.referrer).origin:'';}catch(_){return '';}})();
-function workerSource(){return `
 'use strict';
-const nativeSend=self.postMessage.bind(self);
+if(window.parent===window)return;
+function workerSource(){
+ return `
+'use strict';
+const trustedPostMessage=self.postMessage.bind(self);
 function lock(key,value){try{Object.defineProperty(self,key,{value,writable:false,configurable:false});}catch(_){}}
-function blocked(name){return function(){throw new Error(name+' отключён в песочнице.');};}
+function blocked(name){return function(){throw new Error(name+' отключён в локальной песочнице.');};}
 function format(value){try{if(typeof value==='string')return value;const result=JSON.stringify(value);return result===undefined?String(value):result;}catch(_){return String(value);}}
 self.addEventListener('message',async function(event){
- const data=event.data;if(!data||typeof data.token!=='string'||typeof data.code!=='string'||data.code.length>50000)return;
+ const data=event.data;
+ if(!data||typeof data.token!=='string'||typeof data.code!=='string'||data.code.length>50000)return;
  const lines=[];let used=0;
- function write(prefix,args){if(used>=9500)return;const line=(prefix+Array.from(args).map(format).join(' ')).slice(0,Math.min(2500,9500-used));lines.push(line);used+=line.length+1;}
- const logger={log:function(){write('',arguments);},info:function(){write('',arguments);},debug:function(){write('DEBUG: ',arguments);},warn:function(){write('WARN: ',arguments);},error:function(){write('ERROR: ',arguments);},table:function(v){write('',[v]);}};
+ function write(prefix,args){
+  if(used>=9500)return;
+  const line=(prefix+Array.from(args).map(format).join(' ')).slice(0,Math.min(2500,9500-used));
+  lines.push(line);used+=line.length+1;
+ }
+ const logger={
+  log:function(){write('',arguments);},info:function(){write('',arguments);},
+  debug:function(){write('DEBUG: ',arguments);},warn:function(){write('WARN: ',arguments);},
+  error:function(){write('ERROR: ',arguments);},table:function(value){write('',[value]);}
+ };
  lock('console',logger);
- for(const key of ['fetch','XMLHttpRequest','WebSocket','EventSource','WebTransport','WebRTC','Worker','SharedWorker','importScripts','postMessage','BroadcastChannel','MessageChannel','close','open','indexedDB','caches'])lock(key,blocked(key));
+ for(const name of ['fetch','XMLHttpRequest','WebSocket','EventSource','WebTransport','RTCPeerConnection','Worker','SharedWorker','importScripts','postMessage','BroadcastChannel','MessageChannel','close','open','indexedDB','caches','WebAssembly']){
+  lock(name,blocked(name));
+ }
  try{
   const AsyncFunction=Object.getPrototypeOf(async function(){}).constructor;
-  const fn=new AsyncFunction('console','window','document','fetch','XMLHttpRequest','WebSocket','EventSource','localStorage','sessionStorage','globalThis',String(data.code||''));
-  const result=await fn(logger,undefined,undefined,blocked('fetch'),blocked('XMLHttpRequest'),blocked('WebSocket'),blocked('EventSource'),undefined,undefined,undefined);
-  let output=lines.join('\\n');if(result!==undefined)output+=(output?'\\n\\n':'')+'Результат: '+format(result);if(!output)output='Выполнено без вывода.';
-  nativeSend({token:data.token,status:'готово',output:output.slice(0,10000)});
- }catch(error){const message=error&&error.stack?error.stack:String(error);nativeSend({token:data.token,status:'ошибка',output:message.slice(0,10000)});}
+  const fn=new AsyncFunction('console','window','document','fetch','XMLHttpRequest','WebSocket','EventSource','localStorage','sessionStorage',String(data.code||''));
+  const result=await fn(logger,undefined,undefined,blocked('fetch'),blocked('XMLHttpRequest'),blocked('WebSocket'),blocked('EventSource'),undefined,undefined);
+  let output=lines.join('\\n');
+  if(result!==undefined)output+=(output?'\\n\\n':'')+'Результат: '+format(result);
+  if(!output)output='Выполнено без вывода.';
+  trustedPostMessage({token:data.token,status:'ok',output:output.slice(0,10000)});
+ }catch(error){
+  const message=error&&error.stack?error.stack:String(error);
+  trustedPostMessage({token:data.token,status:'error',output:message.slice(0,10000)});
+ }
 },{once:true});
-`;}
-function execute(data,port){
+`;
+}
+function run(data,port){
  let worker=null,objectUrl='',finished=false;
- function finish(output,status){if(finished)return;finished=true;clearTimeout(timer);try{if(worker)worker.terminate();}catch(_){}try{if(objectUrl)URL.revokeObjectURL(objectUrl);}catch(_){}try{port.postMessage({token:data.token,status,output:String(output||'').slice(0,10000)});}catch(_){}try{port.close();}catch(_){}}
- const timer=setTimeout(function(){finish('Лимит выполнения — 60 секунд. Worker завершён.','тайм-аут');},60000);
+ const timeoutMs=Math.max(1000,Math.min(3600000,Number(data.timeoutMs)||60000));
+ function finish(status,output){
+  if(finished)return;finished=true;clearTimeout(timer);
+  try{if(worker)worker.terminate();}catch(_){}
+  try{if(objectUrl)URL.revokeObjectURL(objectUrl);}catch(_){}
+  try{port.postMessage({token:data.token,status,output:String(output||'').slice(0,10000)});}catch(_){}
+  try{port.close();}catch(_){}
+ }
+ const timer=setTimeout(()=>finish('timeout','Истёк тайм-аут. Изолированный Worker завершён.'),timeoutMs);
  try{
-  const blob=new Blob([workerSource()],{type:'text/javascript'});objectUrl=URL.createObjectURL(blob);worker=new Worker(objectUrl);
-  worker.onmessage=function(event){const result=event.data;if(!result||result.token!==data.token||typeof result.output!=='string')return;finish(result.output,result.status||'готово');};
-  worker.onerror=function(event){finish('Ошибка Worker: '+String(event.message||'неизвестная ошибка'),'ошибка');};
+  const blob=new Blob([workerSource()],{type:'text/javascript'});
+  objectUrl=URL.createObjectURL(blob);
+  worker=new Worker(objectUrl);
+  worker.onmessage=function(event){
+   const value=event.data;
+   if(!value||value.token!==data.token||typeof value.output!=='string')return;
+   finish(value.status||'error',value.output);
+  };
+  worker.onerror=function(event){finish('error','Ошибка Worker: '+String(event.message||'неизвестная ошибка'));};
   worker.postMessage({token:data.token,code:data.code});
- }catch(error){finish(error&&error.message?error.message:'Не удалось запустить изолированный Worker.','ошибка');}
+ }catch(error){finish('error',error&&error.message?error.message:'Не удалось создать изолированный Worker.');}
 }
 function receive(event){
- if(event.source!==window.parent)return;if(parentOrigin&&event.origin!==parentOrigin)return;
+ if(event.source!==window.parent)return;
  const data=event.data,port=event.ports&&event.ports[0];
- if(!data||data.type!=='tg-shell-sandbox-run'||typeof data.token!=='string'||data.token.length>100||!port||typeof data.code!=='string'||data.code.length>50000)return;
- window.removeEventListener('message',receive);execute(data,port);
+ if(!data||data.type!=='tg-nexus-local-run'||typeof data.token!=='string'||data.token.length>100||
+    !port||typeof data.code!=='string'||data.code.length>50000)return;
+ window.removeEventListener('message',receive);
+ run(data,port);
 }
 window.addEventListener('message',receive);
 })();

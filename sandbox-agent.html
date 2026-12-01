@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>TG Nexus — локальный исполнитель</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#10141c;color:#edf2fa}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:20px}
+main{width:min(560px,100%);border:1px solid #344052;border-radius:18px;background:#171e29;padding:24px}
+h1{margin:0 0 10px;font-size:25px}.muted{color:#b7c2d1;line-height:1.55}
+.status{padding:14px;border-radius:12px;background:#202a39;margin:20px 0;font-weight:650}
+.status[data-state="online"]{background:#173c2c;color:#c7f4d8}
+.status[data-state="error"]{background:#492424;color:#ffd0d0}
+button{min-height:44px;border:1px solid #53627a;border-radius:10px;padding:10px 16px;background:#253247;color:#fff;font:inherit}
+button:disabled{opacity:.5}
+.small{font-size:13px;color:#9eacbe;line-height:1.5;margin-top:18px}
+</style>
+<script src="/sandbox-agent.js" defer></script>
+</head>
+<body><main>
+<h1>TG Nexus · Локальный исполнитель ИИ</h1>
+<p class="muted">Эта вкладка подключает ваше устройство к TG Nexus. Когда ИИ вызывает JavaScript-песочницу, код выполняется локально в изолированном браузерном Worker. Здесь не нужно писать или запускать код вручную.</p>
+<div id="status" class="status" data-state="connecting" role="status" aria-live="polite">Подключение…</div>
+<button id="disconnect" type="button" disabled>Отключить устройство</button>
+<p class="small">Держите эту вкладку открытой, пока хотите разрешать ИИ запускать JavaScript на этом устройстве. Код получает только изолированный Worker: без файлов, cookies, хранилищ, API-ключей и сетевого доступа. Выполняемый код может расходовать процессор и память устройства.</p>
+</main></body></html>
