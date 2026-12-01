@@ -1832,7 +1832,9 @@ test('Telegram AI uses the sandbox tool and receives the result from the connect
     code: 'console.log(6 * 7); return 42;',
     executionOptions: { timeoutMs: 120_000 }
   }]);
-  assert.equal(ctx.bot.store.getUser(userId).chats[0].messages.at(-1).content,
+  const stored = ctx.bot.store.getUser(userId);
+  const activeChat = stored.chats.find((chat) => chat.id === stored.activeChatId) || stored.chats[0];
+  assert.equal(activeChat.messages.at(-1).content,
     'JavaScript выполнен на вашем устройстве: 42.');
 });
 
