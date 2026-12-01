@@ -23,7 +23,7 @@ const DEFAULT_WORKER_CONCURRENCY = 3;
 const DEFAULT_MAX_UPDATE_ATTEMPTS = 8;
 
 const BOT_COMMANDS = [
-  { command: 'start', description: 'Открыть мини-приложение' },
+  { command: 'start', description: 'Начать работу с TG Nexus' },
   { command: 'help', description: 'Краткая справка' },
   { command: 'terms', description: 'Условия использования TG Nexus' },
   { command: 'chat', description: 'Показать список чатов' },

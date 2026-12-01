@@ -315,7 +315,7 @@ test('web search endpoint authenticates Telegram, requires consent and PRO, and 
     userId: 987650,
     authDate: Math.floor(now / 1000)
   });
-  const user = { termsAcceptedVersion: '2026-11-26-v2' };
+  const user = { termsAcceptedVersion: '2026-12-02-v1' };
   let upstreamRequest = null;
   const bot = {
     store: { enabled: true, getUser: () => user },
@@ -400,7 +400,7 @@ test('web search rejects users without consent or PRO and falls back to built-in
     assert.equal(noConsent.status, 403);
     assert.match(noConsent.body.error, /условия использования/i);
 
-    user = { termsAcceptedVersion: '2026-11-26-v2' };
+    user = { termsAcceptedVersion: '2026-12-02-v1' };
     tier = 'free';
     const noPro = await postWebSearch(baseUrl, { initData, query: 'search test' });
     assert.equal(noPro.status, 403);
@@ -421,7 +421,7 @@ test('web search rejects users without consent or PRO and falls back to built-in
 
 test('successful_payment message updates reach the PRO entitlement handler', async () => {
   const received = [];
-  const user = { termsAcceptedVersion: '2026-11-26-v2' };
+  const user = { termsAcceptedVersion: '2026-12-02-v1' };
   const fakeBot = {
     store: {
       enabled: true,
@@ -451,7 +451,7 @@ test('Telegram callback_query updates reach the bot settings handler', async () 
   const fakeBot = {
     store: {
       enabled: true,
-      getUser() { return { termsAcceptedVersion: '2026-11-26-v2' }; }
+      getUser() { return { termsAcceptedVersion: '2026-12-02-v1' }; }
     },
     async handleCallbackQuery(query) { received.push(query); }
   };
@@ -538,8 +538,8 @@ test('language selection is persisted and opens the Ukrainian agreement', async 
   const buttons = blocks.filter((block) => block.type === 'buttons');
   assert.match(buttons[0].buttons[0].url, /terms\.html\?lang=uk$/);
   assert.match(buttons[0].buttons[1].url, /privacy\.html\?lang=uk$/);
-  assert.equal(buttons[1].buttons[0].callback_data, 'terms:accept:2026-11-26-v2');
-  assert.equal(buttons[2].buttons[0].callback_data, 'terms:decline:2026-11-26-v2');
+  assert.equal(buttons[1].buttons[0].callback_data, 'terms:accept:2026-12-02-v1');
+  assert.equal(buttons[2].buttons[0].callback_data, 'terms:decline:2026-12-02-v1');
 });
 
 test('private bot messages remain blocked until the current terms version is accepted', async () => {
@@ -563,7 +563,7 @@ test('private bot messages remain blocked until the current terms version is acc
   assert.equal(sent.length, 1);
   assert.match(sent[0].text, /Terms of Service/);
 
-  user.termsAcceptedVersion = '2026-11-26-v2';
+  user.termsAcceptedVersion = '2026-12-02-v1';
   await processTelegramUpdate({ message: { ...message, message_id: 93 } }, bot);
   assert.equal(handled.length, 1);
 });
@@ -608,13 +608,13 @@ test('terms acceptance callback saves consent and shows the localized welcome', 
   await processTelegramUpdate({
     callback_query: {
       id: 'terms-accept',
-      data: 'terms:accept:2026-11-26-v2',
+      data: 'terms:accept:2026-12-02-v1',
       from: { id: 123456, is_bot: false },
       message: { message_id: 11, chat: { id: 123456, type: 'private' } }
     }
   }, bot);
 
-  assert.equal(user.termsAcceptedVersion, '2026-11-26-v2');
+  assert.equal(user.termsAcceptedVersion, '2026-12-02-v1');
   assert.ok(user.termsAcceptedAt);
   assert.equal(saves, 1);
   assert.equal(trials, 1);

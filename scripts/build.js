@@ -6,7 +6,6 @@ const path = require('node:path');
 
 const root = path.resolve(__dirname, '..');
 const targets = [
-  { output: 'app.js', sourceDir: 'src/client' },
   { output: 'bot-chat.js', sourceDir: 'src/bot' }
 ];
 const checkOnly = process.argv.includes('--check');

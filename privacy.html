@@ -17,61 +17,59 @@ section[hidden]{display:none}
 </nav>
 <section data-language="en">
 <h1>Privacy Policy</h1>
-<p>This Policy describes information TG Nexus processes when you use its Telegram bot and Mini App. It reflects the current project implementation and may be updated as storage and deletion features change. Read the <a href="terms.html" data-document-link>Terms of Service</a> as well.</p>
+<p>This Policy describes information TG Nexus processes when you use its Telegram bot and related backend services. It reflects the current project implementation and may be updated as storage and deletion features change. Read the <a href="terms.html" data-document-link>Terms of Service</a> as well.</p>
 <h2>1. Information processed</h2>
 <ul>
-<li><strong>Telegram account information:</strong> your Telegram user identifier and information Telegram includes with messages or Mini App authentication.</li>
+<li><strong>Telegram account information:</strong> your Telegram user identifier and information Telegram includes with messages sent to the bot.</li>
 <li><strong>Content:</strong> prompts, bot messages, chat history, and text or image attachments you choose to send to an AI model.</li>
 <li><strong>Settings:</strong> selected provider, API endpoint, model, preferences and configuration needed to run the service.</li>
-<li><strong>Credentials:</strong> API keys you choose to connect. Depending on the feature and Telegram client, a key may be kept in Telegram SecureStorage and/or synchronized to encrypted server-side storage.</li>
+<li><strong>Credentials:</strong> API keys you choose to connect through the bot. They are stored in the backend's encrypted server-side store.</li>
 <li><strong>Consent record:</strong> your Telegram user identifier, the Terms version accepted and the time of acceptance.</li>
 </ul>
-<h2>2. Purposes</h2><p>Information is processed to authenticate your Telegram session, operate the bot and Mini App, keep and synchronize chats and settings, send requests to your selected AI provider, protect the service from abuse, and troubleshoot technical problems.</p>
+<h2>2. Purposes</h2><p>Information is processed to operate the Telegram bot, keep chat history and settings in server-side storage, send requests to your selected AI provider, protect the service from abuse, and troubleshoot technical problems.</p>
 <h2>3. Where information goes</h2>
 <ul>
-<li><strong>Telegram:</strong> handles bot messages and Mini App authentication as part of the Telegram platform.</li>
-<li><strong>TG Nexus backend:</strong> stores synchronized settings, chat history and supported credentials in an encrypted server-side store using AES-256-GCM encryption.</li>
-<li><strong>Your device:</strong> the Mini App may keep application data in browser storage. API keys may use Telegram SecureStorage when available.</li>
-<li><strong>AI providers:</strong> prompts and attachments are sent to the provider and model you select. In multi-agent mode, task context may also be sent to additional configured providers.</li>
+<li><strong>Telegram:</strong> handles bot messages as part of the Telegram platform.</li>
+<li><strong>TG Nexus backend:</strong> stores bot settings, chat history and supported credentials in an encrypted server-side store using AES-256-GCM encryption.</li>
+<li><strong>AI providers:</strong> prompts and attachments are sent to the provider and model you select.</li>
 <li><strong>Hosting infrastructure:</strong> hosting providers may process technical connection and operational data.</li>
 </ul>
 <h2>4. Third-party provider policies</h2><p>External AI providers apply their own privacy, logging, retention and content-handling rules. TG Nexus does not control how a selected provider handles a request after receiving it. Review the provider's policy before sending information, and avoid submitting confidential or sensitive personal data.</p>
 <h2>5. Storage and deletion</h2>
-<p>Information is kept in local app storage or server-side storage for as long as it is needed to provide chat history, synchronization and service operation. Encrypted storage may include a backup snapshot.</p>
-<p><strong>Important current limitation:</strong> removing a chat from the Mini App does not currently guarantee that every synchronized server-side copy or backup is immediately removed. The current version does not provide a complete self-service account-data deletion control. For access, correction or deletion requests, contact the Nexus Telegram Channel. Requests may require manual review and may be limited by current technical capabilities and applicable requirements.</p>
-<h2>6. Security</h2><p>TG Nexus uses HTTPS for supported network connections, Telegram authentication checks, encrypted server-side storage and Telegram SecureStorage where available. These safeguards reduce risk but cannot guarantee absolute security. Protect your Telegram account and API credentials.</p>
+<p>Information is kept in encrypted server-side storage for as long as it is needed to provide chat history and operate the service. Encrypted storage may include a backup snapshot.</p>
+<p><strong>Important current limitation:</strong> the current bot version does not provide a self-service control for deleting all account data or every retained backup. For access, correction or deletion requests, contact the Nexus Telegram Channel. Requests may require manual review and may be limited by current technical capabilities and applicable requirements.</p>
+<h2>6. Security</h2><p>TG Nexus uses HTTPS for supported network connections, Telegram webhook secret validation and encrypted server-side storage. These safeguards reduce risk but cannot guarantee absolute security. Protect your Telegram account and API credentials.</p>
 <h2>7. Logs and sharing</h2><p>The backend is designed not to write message contents, Telegram user identifiers, API keys or webhook secrets into its application error logs. This does not prevent Telegram, hosting providers or AI providers from processing technical information under their own policies. TG Nexus does not sell personal information.</p>
 <h2>8. Your choices and requests</h2><p>You choose which provider and model to connect and what information to submit. You can stop using the service at any time. For questions or requests concerning information handled by TG Nexus, contact the channel below. Do not post API keys or other credentials publicly.</p>
 <h2>9. Policy updates</h2><p>This Policy may change when the service, its providers or its data-handling features change. The current version is published on this page.</p>
 </section>
 <section data-language="uk" hidden>
 <h1>Політика конфіденційності</h1>
-<p>Ця Політика описує інформацію, яку TG Nexus обробляє під час використання Telegram-бота та мініпрограми. Вона відповідає поточній реалізації проєкту й може оновлюватися зі зміною функцій зберігання та видалення даних. Також ознайомтеся з <a href="terms.html" data-document-link>Умовами використання</a>.</p>
+<p>Ця Політика описує інформацію, яку TG Nexus обробляє під час використання Telegram-бота та пов’язаних серверних служб. Вона відповідає поточній реалізації проєкту й може оновлюватися зі зміною функцій зберігання та видалення даних. Також ознайомтеся з <a href="terms.html" data-document-link>Умовами використання</a>.</p>
 <h2>1. Інформація, що обробляється</h2>
 <ul>
-<li><strong>Дані облікового запису Telegram:</strong> ваш ідентифікатор користувача Telegram та інформація, яку Telegram передає разом із повідомленнями або автентифікацією мініпрограми.</li>
+<li><strong>Дані облікового запису Telegram:</strong> ваш ідентифікатор користувача Telegram та інформація, яку Telegram передає разом із повідомленнями боту.</li>
 <li><strong>Вміст:</strong> запити, повідомлення бота, історія чатів, а також текстові чи графічні вкладення, які ви вирішили надіслати моделі ШІ.</li>
 <li><strong>Налаштування:</strong> вибраний постачальник, API endpoint, модель, уподобання та конфігурація, необхідні для роботи сервісу.</li>
-<li><strong>Облікові дані:</strong> API-ключі, які ви вирішили підключити. Залежно від функції та клієнта Telegram ключ може зберігатися в Telegram SecureStorage та/або синхронізуватися із зашифрованим серверним сховищем.</li>
+<li><strong>Облікові дані:</strong> API-ключі, які ви вирішили підключити через бота. Вони зберігаються в зашифрованому серверному сховищі.</li>
 <li><strong>Запис згоди:</strong> ваш ідентифікатор користувача Telegram, версія Умов, яку ви прийняли, та час надання згоди.</li>
 </ul>
 <h2>2. Мета обробки</h2>
-<p>Інформація обробляється для автентифікації вашої сесії Telegram, роботи бота й мініпрограми, зберігання та синхронізації чатів і налаштувань, надсилання запитів вибраному постачальнику ШІ, захисту сервісу від зловживань і діагностики технічних проблем.</p>
+<p>Інформація обробляється для роботи Telegram-бота, зберігання історії чатів і налаштувань на сервері, надсилання запитів вибраному постачальнику ШІ, захисту сервісу від зловживань і діагностики технічних проблем.</p>
 <h2>3. Куди передається інформація</h2>
 <ul>
-<li><strong>Telegram:</strong> обробляє повідомлення бота й автентифікацію мініпрограми в межах платформи Telegram.</li>
-<li><strong>Сервер TG Nexus:</strong> зберігає синхронізовані налаштування, історію чатів і підтримувані облікові дані в зашифрованому серверному сховищі з використанням AES-256-GCM.</li>
-<li><strong>Ваш пристрій:</strong> мініпрограма може зберігати дані застосунку в сховищі браузера. За наявності підтримки API-ключі можуть використовувати Telegram SecureStorage.</li>
-<li><strong>Постачальники ШІ:</strong> запити та вкладення надсилаються вибраному вами постачальнику й моделі. У режимі кількох агентів контекст завдання також може передаватися додатковим налаштованим постачальникам.</li>
+<li><strong>Telegram:</strong> обробляє повідомлення бота в межах платформи Telegram.</li>
+<li><strong>Сервер TG Nexus:</strong> зберігає налаштування бота, історію чатів і підтримувані облікові дані в зашифрованому серверному сховищі з використанням AES-256-GCM.</li>
+<li><strong>Постачальники ШІ:</strong> запити та вкладення надсилаються вибраному вами постачальнику й моделі.</li>
 <li><strong>Інфраструктура хостингу:</strong> хостинг-провайдери можуть обробляти технічні дані з’єднання та експлуатаційні дані.</li>
 </ul>
 <h2>4. Політики сторонніх постачальників</h2>
 <p>Зовнішні постачальники ШІ застосовують власні правила конфіденційності, журналювання, зберігання та обробки вмісту. TG Nexus не контролює, як вибраний постачальник обробляє запит після його отримання. Перед надсиланням інформації ознайомтеся з політикою постачальника та не передавайте конфіденційні або чутливі персональні дані.</p>
 <h2>5. Зберігання та видалення</h2>
-<p>Інформація зберігається в локальному сховищі застосунку або на сервері стільки, скільки потрібно для надання історії чатів, синхронізації та роботи сервісу. Зашифроване сховище може містити резервну копію.</p>
-<p><strong>Важливе поточне обмеження:</strong> видалення чату з мініпрограми наразі не гарантує негайного видалення кожної синхронізованої серверної копії або резервної копії. Поточна версія не має повноцінної функції самостійного видалення всіх даних облікового запису. Щоб отримати доступ до даних, виправити або видалити їх, зверніться до Telegram-каналу Nexus. Запити можуть потребувати ручного розгляду та обмежуватися поточними технічними можливостями й чинними вимогами.</p>
+<p>Інформація зберігається в зашифрованому серверному сховищі стільки, скільки потрібно для надання історії чатів і роботи сервісу. Зашифроване сховище може містити резервну копію.</p>
+<p><strong>Важливе поточне обмеження:</strong> поточна версія бота не має функції самостійного видалення всіх даних облікового запису або кожної збереженої резервної копії. Щоб отримати доступ до даних, виправити або видалити їх, зверніться до Telegram-каналу Nexus. Запити можуть потребувати ручного розгляду та обмежуватися поточними технічними можливостями й чинними вимогами.</p>
 <h2>6. Безпека</h2>
-<p>TG Nexus використовує HTTPS для підтримуваних мережевих з’єднань, перевірки автентифікації Telegram, зашифроване серверне сховище та Telegram SecureStorage, якщо воно доступне. Ці заходи знижують ризики, але не можуть гарантувати абсолютну безпеку. Захищайте свій обліковий запис Telegram та API-ключі.</p>
+<p>TG Nexus використовує HTTPS для підтримуваних мережевих з’єднань, перевірку секретного токена вебхука Telegram та зашифроване серверне сховище. Ці заходи знижують ризики, але не можуть гарантувати абсолютну безпеку. Захищайте свій обліковий запис Telegram та API-ключі.</p>
 <h2>7. Журнали та передавання даних</h2>
 <p>Серверна частина розроблена так, щоб не записувати в журнали помилок вміст повідомлень, ідентифікатори користувачів Telegram, API-ключі або секрети вебхуків. Це не забороняє Telegram, хостинг-провайдерам чи постачальникам ШІ обробляти технічну інформацію відповідно до власних політик. TG Nexus не продає персональну інформацію.</p>
 <h2>8. Ваш вибір і запити</h2>

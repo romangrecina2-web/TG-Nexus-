@@ -1,28 +1,6 @@
-  const REQUIRED_TERMS_VERSION = '2026-11-26-v2';
+  const REQUIRED_TERMS_VERSION = '2026-12-02-v1';
 const TERMS_SUPPORT_URL = 'https://t.me/TG_Nexus_official';
 const pendingAdminInput = new Map();
-
-function getTermsAcceptedAppUrl() {
-  const value = String(options.webAppUrl || process.env.WEB_APP_URL || '');
-  try {
-    const target = new URL(value);
-    return target.protocol === 'https:' ? target.toString() : '';
-  } catch {
-    return '';
-  }
-}
-
-function getSettingsUrl() {
-    let value = options.webAppUrl || process.env.WEB_APP_URL || '';
-    try {
-      const target = new URL(value);
-      if (target.protocol !== 'https:') return '';
-      target.searchParams.set('open', 'settings');
-      return target.toString();
-    } catch {
-      return '';
-    }
-  }
 
   function currentProvider(user) {
     return findProviderByUrl(user.apiBaseUrl || apiBaseUrl);
@@ -152,14 +130,8 @@ function getSettingsUrl() {
         'Надішліть одним повідомленням нову інструкцію для ШІ. Можна використовувати кілька рядків.\n\nМаксимум — ',
         'Send the new AI instructions in a single message. Multiple lines are supported.\n\nMaximum length: '
       ) + promptLimit + t(
-        ' символів. Це значення застосовуватиметься до всіх нових запитів у Telegram і синхронізуватиметься з Mini App.\n\nДля скасування надішліть /cancel. Щоб повернути стандартну інструкцію, скористайтеся кнопкою «Скинути» в попередньому меню.',
-        ' characters. This setting applies to all new Telegram requests and is synchronized with the Mini App.\n\nSend /cancel to cancel. To restore the default instructions, use “Reset” in the previous menu.'
-      );
-    }
-    if (view === 'sandbox-confirm') {
-      return t(
-        'Увімкнути JavaScript-пісочницю в Mini App?\n\nШІ зможе запускати JavaScript в ізольованому iframe браузера. Код не матиме доступу до файлів, сховища чи API-ключа.\n\nМережевий доступ залишиться вимкненим і вмикається окремо. Виконання коду може використовувати ресурси пристрою.\n\nДозволити запуск?',
-        'Enable the JavaScript sandbox in the Mini App?\n\nAI will be able to run JavaScript in an isolated browser iframe. The code cannot access files, storage, or your API key.\n\nNetwork access remains disabled and must be enabled separately. Code execution may use device resources.\n\nAllow execution?'
+        ' символів. Це значення застосовуватиметься до всіх нових запитів у Telegram.\n\nДля скасування надішліть /cancel. Щоб повернути стандартну інструкцію, скористайтеся кнопкою «Скинути» в попередньому меню.',
+        ' characters. This setting applies to all new requests in the Telegram bot.\n\nSend /cancel to cancel. To restore the default instructions, use “Reset” in the previous menu.'
       );
     }
     if (view === 'tokens') return t('Оберіть ліміт відповіді. Поточне значення: ', 'Choose the response token limit. Current value: ') + currentTokenLimit(user) + t(' токенів.', ' tokens.');
@@ -208,8 +180,7 @@ function getSettingsUrl() {
       t('Інструкція: ', 'Instructions: ') + (customPrompt ? t('власна', 'custom') : t('за замовчуванням', 'default')),
       '',
       t('Інструменти', 'Tools'),
-      t('Пошук в інтернеті: ', 'Internet search: ') + (settings.internetSearch === true ? t('увімкнено', 'enabled') : t('вимкнено', 'disabled')),
-      t('Пісочниця: ', 'Sandbox: ') + (settings.sandbox === true ? t('увімкнена в Mini App', 'enabled in Mini App') : t('вимкнена', 'disabled'))
+      t('Пошук в інтернеті: ', 'Internet search: ') + (settings.internetSearch === true ? t('увімкнено', 'enabled') : t('вимкнено', 'disabled'))
     ].join('\n');
   }
 
@@ -221,7 +192,6 @@ function getSettingsUrl() {
     const model = currentUserModel(user);
     const modelLabel = model.length > 76 ? model.slice(0, 73) + '…' : model;
     const searchEnabled = settings.internetSearch === true;
-    const sandboxEnabled = settings.sandbox === true;
     const blocks = [
       modelCatalogBlocksHeading(t('Налаштування TG Nexus', 'TG Nexus settings'), 1),
       modelCatalogBlocksHeading(t('Підключення', 'Connection'), 2),
@@ -238,8 +208,7 @@ function getSettingsUrl() {
       modelCatalogBlocksParagraph(t('Інструкція: ', 'Instructions: ') + (customPrompt ? t('власна', 'custom') : t('за замовчуванням', 'default'))),
       modelCatalogBlocksHeading(t('Інструменти', 'Tools'), 2),
       modelCatalogBlocksParagraph(
-        t('Пошук в інтернеті: ', 'Internet search: ') + (searchEnabled ? t('увімкнено', 'enabled') : t('вимкнено', 'disabled')) +
-        ' · ' + t('Пісочниця: ', 'Sandbox: ') + (sandboxEnabled ? t('увімкнена', 'enabled') : t('вимкнена', 'disabled'))
+        t('Пошук в інтернеті: ', 'Internet search: ') + (searchEnabled ? t('увімкнено', 'enabled') : t('вимкнено', 'disabled'))
       ),
       modelCatalogBlocksButtons([
         modelCatalogButton('🤖 ' + t('Модель', 'Model'), 'tn:model', 'primary'),
@@ -254,8 +223,7 @@ function getSettingsUrl() {
         modelCatalogButton('📝 ' + t('Інструкція', 'Instructions'), 'tn:prompt')
       ]),
       modelCatalogBlocksButtons([
-        modelCatalogButton('🌐 ' + t('Пошук: ', 'Search: ') + (searchEnabled ? 'ON' : 'OFF'), 'tn:search', searchEnabled ? 'success' : 'danger'),
-        modelCatalogButton('🧪 ' + t('Пісочниця: ', 'Sandbox: ') + (sandboxEnabled ? 'ON' : 'OFF'), 'tn:sandbox', sandboxEnabled ? 'success' : 'danger')
+        modelCatalogButton('🌐 ' + t('Пошук: ', 'Search: ') + (searchEnabled ? 'ON' : 'OFF'), 'tn:search', searchEnabled ? 'success' : 'danger')
       ])
     ];
     if (isBillingAdmin(user.id)) {
@@ -373,12 +341,6 @@ function getSettingsUrl() {
       ] };
     }
     if (view === 'system-prompt-input') return { inline_keyboard: [[{ text: back, callback_data: 'tn:back' }]] };
-    if (view === 'sandbox-confirm') {
-      return { inline_keyboard: [
-        [{ text: '✅ ' + t('Дозволити пісочницю', 'Enable sandbox'), callback_data: 'tn:sandbox:confirm' }],
-        [{ text: t('Скасувати', 'Cancel'), callback_data: 'tn:sandbox:cancel' }]
-      ] };
-    }
     if (view === 'timeout') {
       const current = currentRequestTimeout(user);
       const allChoices = [10, 30, 60, 120, 180, 300, 600, 1800, 3600, 7200];
@@ -457,22 +419,15 @@ function getSettingsUrl() {
         { text: '⏱ ' + t('Тайм-аут: ', 'Timeout: ') + currentRequestTimeout(user) + t(' с', ' sec'), callback_data: 'tn:timeout' },
         { text: '📝 ' + t('Інструкція', 'Instructions'), callback_data: 'tn:prompt' }
       ],
-      [
-        { text: '🌐 ' + t('Пошук: ', 'Search: ') + (settings.internetSearch === true ? 'ON' : 'OFF'), callback_data: 'tn:search', style: settings.internetSearch === true ? 'success' : 'danger' },
-        { text: '🧪 ' + t('Пісочниця: ', 'Sandbox: ') + (settings.sandbox === true ? 'ON' : 'OFF'), callback_data: 'tn:sandbox', style: settings.sandbox === true ? 'success' : 'danger' }
-      ],
+      [{ text: '🌐 ' + t('Пошук: ', 'Search: ') + (settings.internetSearch === true ? 'ON' : 'OFF'), callback_data: 'tn:search', style: settings.internetSearch === true ? 'success' : 'danger' }],
       [{ text: '↻ ' + t('Оновити', 'Refresh'), callback_data: 'tn:refresh' }]
     ];
     if (isBillingAdmin(user.id)) rows.push([{ text: '🛡️ ' + t('Адмін-панель', 'Admin panel'), callback_data: 'admin:home' }]);
-    const url = getSettingsUrl();
-    if (url) rows.push([{ text: t('Відкрити всі налаштування', 'Open all settings'), web_app: { url } }]);
     return { inline_keyboard: rows };
   }
 
   function settingsMainReplyMarkup(user) {
     const rows = [[{ text: '↻ ' + uiText(user, 'Оновити', 'Refresh'), callback_data: 'tn:refresh' }]];
-    const url = getSettingsUrl();
-    if (url) rows.push([{ text: uiText(user, 'Відкрити всі налаштування', 'Open all settings'), web_app: { url } }]);
     return { inline_keyboard: rows };
   }
 
@@ -797,8 +752,11 @@ function getSettingsUrl() {
 
     const t = (uk, en) => uiText(user, uk, en);
     const data = query.data;
-    const premiumCallback = data === 'tn:search' || data === 'tn:sandbox' ||
-      data === 'tn:sandbox:confirm' || data === 'tn:timeout:custom' ||
+    if (['tn:sandbox', 'tn:sandbox:confirm', 'tn:sandbox:cancel'].includes(data)) {
+      await safeAnswerCallback(query.id, t('JavaScript-пісочниця недоступна у версії TG Nexus лише для Telegram.', 'The JavaScript sandbox is not available in the Telegram-only version.'));
+      return true;
+    }
+    const premiumCallback = data === 'tn:search' || data === 'tn:timeout:custom' ||
       /^tn:t:(2000|4000|8000|16000|32000)$/.test(data) ||
       /^tn:timeout:(180|300|600|1800|3600|7200)$/.test(data) ||
       /^tn:r:(minimal|low|medium|high|xhigh)$/.test(data);
@@ -842,8 +800,6 @@ function getSettingsUrl() {
       }
       await safeAnswerCallback(query.id, 'Acceptance saved. Your 12-day PRO trial is active.');
       const rows = [];
-      const appUrl = getTermsAcceptedAppUrl();
-      if (appUrl) rows.push([{ text: 'Open TG Nexus', web_app: { url: appUrl } }]);
       rows.push([{ text: '📩 Support: Nexus Telegram Channel', url: TERMS_SUPPORT_URL }]);
       await sendTelegramMessage(message.chat.id, [
         '<b>Terms accepted!</b>',
@@ -913,24 +869,6 @@ function getSettingsUrl() {
         pendingTimeoutInput.delete(String(userId));
         view = 'system-prompt';
         notice = t('Стандартну інструкцію відновлено.', 'Default instructions restored.');
-      } else if (data === 'tn:sandbox') {
-        if (user.settings && user.settings.sandbox === true) {
-          const previous = user.settings;
-          user.settings = { ...previous, sandbox: false, sandboxInternet: false };
-          try { store.save(); } catch (error) { user.settings = previous; throw error; }
-          notice = t('Пісочницю вимкнено. Мережевий доступ також вимкнено.', 'Sandbox disabled. Network access is also disabled.');
-        } else {
-          view = 'sandbox-confirm';
-          notice = t('Підтвердьте ввімкнення JavaScript-пісочниці.', 'Confirm JavaScript sandbox activation.');
-        }
-      } else if (data === 'tn:sandbox:confirm') {
-        const previous = user.settings || {};
-        user.settings = { ...previous, sandbox: true, sandboxInternet: false };
-        try { store.save(); } catch (error) { user.settings = previous; throw error; }
-        notice = t('Пісочницю дозволено в Mini App. Мережевий доступ залишається вимкненим.', 'Sandbox enabled in the Mini App. Network access remains disabled.');
-      } else if (data === 'tn:sandbox:cancel') {
-        view = 'main';
-        notice = t('Увімкнення пісочниці скасовано.', 'Sandbox activation cancelled.');
       } else if (data === 'tn:search') {
         const previous = user.settings || {};
         user.settings = { ...previous, internetSearch: previous.internetSearch !== true };

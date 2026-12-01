@@ -334,7 +334,7 @@ async function sendCodeToBot(userId, fileName, code) {
   return { messageId: result.result.message_id, bytes };
 }
 
-const TERMS_VERSION = '2026-11-26-v2';
+const TERMS_VERSION = '2026-12-02-v1';
 const SUPPORT_CHANNEL_URL = 'https://t.me/TG_Nexus_official';
 
 function getUserRecord(targetBot, userId) {
@@ -539,53 +539,27 @@ async function sendWelcome(message, targetBot, language) {
   const copy = uk ? {
     title: 'З поверненням до TG Nexus!',
     accepted: 'Чинні Умови використання та Політика конфіденційності прийняті.',
-    open: 'Відкрийте робочий простір ШІ за допомогою кнопки нижче.',
-    openButton: 'Відкрити TG Nexus',
-    change: 'Змінити мову',
-    support: 'Канал підтримки Nexus Telegram'
+    chat: 'Тепер можна спілкуватися з ШІ прямо в цьому чаті. Для налаштувань надішліть /settings.',
+    change: 'Змінити мову', support: 'Канал підтримки Nexus Telegram'
   } : {
     title: 'Welcome back to TG Nexus!',
     accepted: 'Your current Terms of Service and Privacy Policy are accepted.',
-    open: 'Open your AI workspace using the button below.',
-    openButton: 'Open TG Nexus',
-    change: 'Change language',
-    support: 'Nexus Telegram Channel'
+    chat: 'You can now chat with AI directly here. Send /settings to configure the bot.',
+    change: 'Change language', support: 'Nexus Telegram Channel'
   };
-  const richMessage = {
-    blocks: [
-      { type: 'heading', text: copy.title, size: 1 },
-      { type: 'paragraph', text: copy.accepted },
-      { type: 'paragraph', text: copy.open },
-      {
-        type: 'buttons',
-        align: 'center',
-        buttons: [{ text: copy.openButton, web_app: { url: WEB_APP_URL }, style: 'success' }]
-      },
-      {
-        type: 'buttons',
-        align: 'center',
-        buttons: [{ text: copy.change, callback_data: 'language:choose', style: 'primary' }]
-      },
-      {
-        type: 'paragraph',
-        text: [
-          '📩 Support: ',
-          { type: 'url', text: copy.support, url: SUPPORT_CHANNEL_URL }
-        ]
-      },
-      { type: 'footer', text: 'Created by Mr tet0r' }
-    ]
-  };
-  const text = '<b>' + copy.title + '</b>\n\n' + copy.accepted + '\n' + copy.open +
+  const richMessage = { blocks: [
+    { type: 'heading', text: copy.title, size: 1 },
+    { type: 'paragraph', text: copy.accepted },
+    { type: 'paragraph', text: copy.chat },
+    { type: 'buttons', align: 'center', buttons: [{ text: copy.change, callback_data: 'language:choose', style: 'primary' }] },
+    { type: 'paragraph', text: ['📩 Support: ', { type: 'url', text: copy.support, url: SUPPORT_CHANNEL_URL }] },
+    { type: 'footer', text: 'Created by Mr tet0r' }
+  ] };
+  const text = '<b>' + copy.title + '</b>\n\n' + copy.accepted + '\n' + copy.chat +
     '\n\n<b>Created by Mr tet0r</b>';
   await sendRichOrText(targetBot, message.chat.id, richMessage, text, {
     parse_mode: 'HTML',
-    reply_markup: {
-      inline_keyboard: [
-        [{ text: copy.openButton, web_app: { url: WEB_APP_URL } }],
-        [{ text: copy.change, callback_data: 'language:choose' }]
-      ]
-    }
+    reply_markup: { inline_keyboard: [[{ text: copy.change, callback_data: 'language:choose' }]] }
   });
 }
 
@@ -1114,37 +1088,17 @@ async function configureWebhook() {
 
 async function configureWebAppMenuButton() {
   if (!BOT_TOKEN) return false;
-
-  const menuButton = {
-    type: 'web_app',
-    text: 'Сюда',
-    web_app: { url: WEB_APP_URL }
-  };
-
   try {
-    await telegramApi('setChatMenuButton', { menu_button: menuButton });
-
+    await telegramApi('setChatMenuButton', { menu_button: { type: 'default' } });
     const current = await telegramApi('getChatMenuButton', {});
-    const configured = Boolean(
-      current &&
-      current.type === menuButton.type &&
-      current.text === menuButton.text &&
-      current.web_app &&
-      current.web_app.url === WEB_APP_URL
-    );
-
-    if (!configured) {
-      console.error('Telegram Mini App menu button verification failed.', {
-        type: current && current.type ? current.type : null,
-        text: current && current.text ? current.text : null
-      });
+    if (!current || current.type !== 'default') {
+      console.error('Telegram menu button reset verification failed.', { type: current && current.type ? current.type : null });
       return false;
     }
-
-    console.log('Telegram Mini App menu button configured and verified.');
+    console.log('Telegram Mini App menu button cleared.');
     return true;
   } catch (error) {
-    console.error('Could not configure Telegram Mini App menu button.', {
+    console.error('Could not reset Telegram menu button.', {
       errorName: error && error.name ? error.name : 'Error',
       telegramErrorCode: Number(error && error.telegramErrorCode) || null
     });

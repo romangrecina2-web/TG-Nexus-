@@ -940,7 +940,7 @@ test('Mini App sync can clear the previously active chat when starting a new cha
   assert.equal(cleared.chats.some((chat) => chat.id === 'chat-one'), true);
 });
 
-test('Telegram settings command renders a compact rich panel with interactive controls and the Mini App deep link', async () => {
+test('Telegram settings command renders a compact Telegram-only control panel', async () => {
   const ctx = makeBot({ webAppUrl: 'https://example.com/app' });
   await ctx.bot.handleMessage(message('/settings'));
   const sent = ctx.sent.at(-1);
@@ -950,42 +950,25 @@ test('Telegram settings command renders a compact rich panel with interactive co
   assert.match(sent.text, /API: provider\.example\/v1/);
   assert.match(sent.text, /API-ключ: не додано/);
   assert.doesNotMatch(sent.text, /https:\/\//);
-
+  assert.doesNotMatch(sent.text, /Пісочниця|Sandbox|Mini App/i);
   const rows = sent.options.reply_markup.inline_keyboard;
   const callbacks = rows.flat().map((button) => button.callback_data).filter(Boolean);
-  for (const callback of ['tn:search', 'tn:sandbox', 'tn:reason', 'tn:tokens', 'tn:timeout', 'tn:prompt', 'tn:model', 'tn:providers:0', 'tn:refresh']) {
-    assert.ok(callbacks.includes(callback), 'missing settings callback: ' + callback);
-  }
-  const modelButton = rows.flat().find((button) => button.callback_data === 'tn:model');
-  assert.equal(modelButton.text, '🤖 Модель');
-  assert.equal(rows.flat().find((button) => button.callback_data === 'tn:search').style, 'danger');
-  assert.equal(rows.flat().find((button) => button.callback_data === 'tn:sandbox').style, 'danger');
-  const webAppButton = rows.flat().find((button) => button.web_app);
-  assert.equal(webAppButton.text, 'Відкрити всі налаштування');
-  assert.equal(webAppButton.web_app.url, 'https://example.com/app?open=settings');
-
+  for (const callback of ['tn:search', 'tn:reason', 'tn:tokens', 'tn:timeout', 'tn:prompt', 'tn:model', 'tn:providers:0', 'tn:refresh']) assert.ok(callbacks.includes(callback), 'missing: '+callback);
+  assert.equal(callbacks.includes('tn:sandbox'), false);
+  assert.equal(rows.flat().some((button) => button.web_app), false);
   const edited = ctx.editedRichMessages.at(-1);
-  assert.ok(edited, 'settings should be upgraded to a rich message');
-  assert.equal(edited.replyMarkup.inline_keyboard[0].length, 1);
-  assert.equal(edited.replyMarkup.inline_keyboard[0][0].text, '↻ Оновити');
+  assert.ok(edited);
+  assert.equal(edited.replyMarkup.inline_keyboard.length, 1);
   assert.equal(edited.replyMarkup.inline_keyboard[0][0].callback_data, 'tn:refresh');
-  assert.equal(edited.replyMarkup.inline_keyboard[1].length, 1);
-  assert.deepEqual(edited.replyMarkup.inline_keyboard[1][0].web_app, webAppButton.web_app);
+  assert.equal(edited.replyMarkup.inline_keyboard.flat().some((button) => button.web_app), false);
   const blocks = edited.richMessage.blocks;
   assert.ok(blocks.some((block) => block.type === 'heading' && block.text === 'Налаштування TG Nexus'));
-  assert.ok(blocks.some((block) => block.type === 'heading' && block.text === 'Підключення'));
   assert.ok(blocks.some((block) => block.type === 'paragraph' && block.text === 'API: provider.example/v1'));
-  assert.ok(blocks.some((block) => block.type === 'heading' && block.text === 'Параметри відповіді'));
-  assert.ok(blocks.some((block) => block.type === 'heading' && block.text === 'Інструменти'));
-  const richCallbacks = blocks.filter((block) => block.type === 'buttons')
-    .flatMap((block) => block.buttons.map((button) => button.callback_data).filter(Boolean));
+  const richCallbacks = blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons.map((button) => button.callback_data).filter(Boolean));
   assert.ok(richCallbacks.includes('tn:model'));
   assert.ok(richCallbacks.includes('tn:search'));
-  assert.ok(richCallbacks.includes('tn:sandbox'));
-  const initialToggles = blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
-  assert.equal(initialToggles.find((button) => button.callback_data === 'tn:search').style, 'danger');
-  assert.equal(initialToggles.find((button) => button.callback_data === 'tn:sandbox').style, 'danger');
-  assert.equal(richCallbacks.includes('tn:refresh'), false);
+  assert.equal(richCallbacks.includes('tn:sandbox'), false);
+  assert.equal(JSON.stringify(blocks).includes('Пісочниця'), false);
 });
 
 test('Telegram settings can edit, apply and reset the AI system prompt', async () => {
@@ -1093,62 +1076,24 @@ test('Telegram settings buttons toggle internet search and save the state', asyn
 });
 
 
-test('Telegram sandbox switch requires consent, stays offline by default, persists, and clears network access when disabled', async () => {
+test('Telegram-only settings hide the browser sandbox and reject stale sandbox callbacks', async () => {
   const ctx = makeBot();
-  const entitledUser = ctx.bot.store.getUser(123456);
-  entitledUser.pro = { expiresAt: Date.now() + 60 * 60_000, trialExpiresAt: 0, payments: [{ id: 'test-payment' }], promoRedemptions: [] };
-  ctx.bot.store.save();
   const userId = 123456;
-  const seeded = ctx.bot.store.getUser(userId);
-  seeded.settings = { sandboxInternet: true };
+  const user = ctx.bot.store.getUser(userId);
+  user.settings = { sandbox: true, sandboxInternet: true };
   ctx.bot.store.save();
-
   await ctx.bot.handleMessage(message('/settings'));
-  const initialSandbox = ctx.editedRichMessages.at(-1).richMessage.blocks
-    .filter((block) => block.type === 'buttons').flatMap((block) => block.buttons)
-    .find((button) => button.callback_data === 'tn:sandbox');
-  assert.equal(initialSandbox.style, 'danger');
-  await ctx.bot.handleCallbackQuery(callbackQuery('tn:sandbox', userId, 500));
-
-  assert.match(ctx.editedMessages.at(-1).text, /ізольованому iframe/);
-  const confirmationButtons = ctx.editedMessages.at(-1).replyMarkup.inline_keyboard.flat();
-  assert.ok(confirmationButtons.some((button) => button.callback_data === 'tn:sandbox:confirm'));
-  assert.ok(confirmationButtons.some((button) => button.callback_data === 'tn:sandbox:cancel'));
-  assert.notEqual(ctx.bot.getSyncState(userId).settings.sandbox, true);
-
-  await ctx.bot.handleCallbackQuery(callbackQuery('tn:sandbox:cancel', userId, 500));
-  assert.notEqual(ctx.bot.getSyncState(userId).settings.sandbox, true);
-
-  await ctx.bot.handleCallbackQuery(callbackQuery('tn:sandbox', userId, 500));
-  await ctx.bot.handleCallbackQuery(callbackQuery('tn:sandbox:confirm', userId, 500));
-  let settings = ctx.bot.getSyncState(userId).settings;
-  assert.equal(settings.sandbox, true);
-  assert.equal(settings.sandboxInternet, false);
-
-  const mainPanel = ctx.editedRichMessages.at(-1).richMessage;
-  const sandboxButton = mainPanel.blocks.filter((block) => block.type === 'buttons')
-    .flatMap((block) => block.buttons)
-    .find((button) => button.callback_data === 'tn:sandbox');
-  assert.match(sandboxButton.text, /Пісочниця: ON/);
-  assert.equal(sandboxButton.style, 'success');
-
-  const restarted = makeBot({ dir: ctx.dir });
-  settings = restarted.bot.getSyncState(userId).settings;
-  assert.equal(settings.sandbox, true);
-  assert.equal(settings.sandboxInternet, false);
-
-  await restarted.bot.handleCallbackQuery(callbackQuery('tn:sandbox', userId, 500));
-  settings = restarted.bot.getSyncState(userId).settings;
-  assert.equal(settings.sandbox, false);
-  assert.equal(settings.sandboxInternet, false);
-  assert.match(restarted.callbackAnswers.at(-1).text, /Пісочницю вимкнено/);
-
-  const offButton = restarted.editedRichMessages.at(-1).richMessage.blocks
-    .filter((block) => block.type === 'buttons')
-    .flatMap((block) => block.buttons)
-    .find((button) => button.callback_data === 'tn:sandbox');
-  assert.match(offButton.text, /Пісочниця: OFF/);
-  assert.equal(offButton.style, 'danger');
+  const panel = ctx.editedRichMessages.at(-1).richMessage;
+  const buttons = panel.blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
+  assert.equal(buttons.some((button) => button.callback_data === 'tn:sandbox'), false);
+  assert.equal(JSON.stringify(panel.blocks).includes('Пісочниця'), false);
+  assert.equal(JSON.stringify(panel.blocks).includes('Sandbox'), false);
+  for (const [index, callback] of ['tn:sandbox', 'tn:sandbox:confirm', 'tn:sandbox:cancel'].entries()) {
+    await ctx.bot.handleCallbackQuery(callbackQuery(callback, userId, 500 + index));
+    assert.match(ctx.callbackAnswers.at(-1).text, /недоступна/);
+    assert.equal(ctx.bot.store.getUser(userId).settings.sandbox, true);
+    assert.equal(ctx.bot.store.getUser(userId).settings.sandboxInternet, true);
+  }
 });
 
 test('Telegram settings token and reasoning menus render as rich selection cards', async () => {
@@ -2598,7 +2543,7 @@ test('Free plan settings are capped and PRO-only Telegram callbacks are blocked'
   // Every Premium-only Telegram callback, including stale/forged payloads,
   // must show a Toast and must never mutate the user's settings.
   const premiumCallbacks = [
-    'tn:search', 'tn:sandbox', 'tn:sandbox:confirm', 'tn:timeout:custom',
+    'tn:search', 'tn:timeout:custom',
     'tn:t:2000', 'tn:t:4000', 'tn:t:8000', 'tn:t:16000', 'tn:t:32000',
     'tn:timeout:180', 'tn:timeout:300', 'tn:timeout:600',
     'tn:timeout:1800', 'tn:timeout:3600', 'tn:timeout:7200',
@@ -2634,14 +2579,11 @@ test('PRO trial and administrators keep all features', async () => {
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:t:32000', trialId, 1967));
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:timeout:7200', trialId, 1968));
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:search', trialId, 1969));
-  await ctx.bot.handleCallbackQuery(callbackQuery('tn:sandbox', trialId, 1970));
-  await ctx.bot.handleCallbackQuery(callbackQuery('tn:sandbox:confirm', trialId, 1971));
   const updatedTrial = ctx.bot.getSyncState(trialId);
   assert.equal(updatedTrial.settings.maxTokens, 32_000);
   assert.equal(updatedTrial.settings.reasoning, 'high');
   assert.equal(updatedTrial.settings.requestTimeoutSeconds, 7_200);
   assert.equal(updatedTrial.settings.internetSearch, true);
-  assert.equal(updatedTrial.settings.sandbox, true);
   assert.doesNotMatch(ctx.callbackAnswers.at(-1).text, /Придбайте TG Nexus PRO/i);
 
   const adminState = ctx.bot.getSyncState(654988);
