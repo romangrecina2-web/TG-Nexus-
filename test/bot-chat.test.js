@@ -1832,7 +1832,12 @@ test('Telegram AI uses the sandbox tool and receives the result from the connect
     code: 'console.log(6 * 7); return 42;',
     executionOptions: { timeoutMs: 120_000 }
   }]);
-  assert.ok(ctx.richMessages.length > 0, 'the assistant response should be delivered to Telegram');
+  assert.ok(ctx.richMessages.length > 0, 'the assistant response should be delivered to Telegram: ' +
+    JSON.stringify({
+      sent: ctx.sent.map((item) => item.text),
+      attempts: ctx.attempts.map((item) => item.text),
+      richCount: ctx.richMessages.length
+    }));
   assert.match(JSON.stringify(ctx.richMessages.at(-1).richMessage),
     /JavaScript выполнен на вашем устройстве: 42\./);
 });
