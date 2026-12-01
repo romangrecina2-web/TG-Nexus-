@@ -2046,7 +2046,7 @@ test('Telegram Stars invoice is XTR and payment adds purchased days exactly once
   });
   const userId = 770002;
   const user = ctx.bot.store.getUser(userId);
-  user.termsAcceptedVersion = '2026-11-26-v2';
+  user.termsAcceptedVersion = '2026-12-02-v1';
   ctx.bot.store.save();
   const trial = ctx.bot.ensureTrial(userId);
 
@@ -2154,7 +2154,7 @@ test('PRO menu buttons and Stars invoices use the same configurable prices and d
   });
   const userId = 770008;
   const user = ctx.bot.store.getUser(userId);
-  user.termsAcceptedVersion = '2026-11-26-v2';
+  user.termsAcceptedVersion = '2026-12-02-v1';
   ctx.bot.store.save();
   ctx.bot.ensureTrial(userId);
 
@@ -2202,7 +2202,7 @@ test('PRO menu keeps tariff buttons visible while Stars billing is disabled', as
   });
   const userId = 770010;
   const user = ctx.bot.store.getUser(userId);
-  user.termsAcceptedVersion = '2026-11-26-v2';
+  user.termsAcceptedVersion = '2026-12-02-v1';
   ctx.bot.store.save();
 
   await ctx.bot.handleMessage(message('/pro', userId, 9925));
