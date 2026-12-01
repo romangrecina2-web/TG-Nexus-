@@ -36,6 +36,14 @@ To verify the generated bundle without rewriting it:
 
 The fragments are concatenated in filename order and share the original module/factory scope. Do not execute them independently.
 
+## Standalone browser sandbox
+
+- `sandbox.html` — independent JavaScript editor served by the Node.js service at `/sandbox`.
+- `sandbox-ui.js` — creates a fresh sandboxed iframe for every run and communicates through MessageChannel.
+- `sandbox-runtime.html` — starts the isolated browser Worker; it is not the removed chat Mini App and does not call backend execution APIs.
+
+The sandbox is independent of `app.js` and `src/client/*`; changes to the removed Mini App must not remove this tool.
+
 ## Shared backend modules
 
 - provider-adapters.js and provider-catalog.js — provider request formats and provider definitions.
@@ -43,4 +51,4 @@ The fragments are concatenated in filename order and share the original module/f
 - web-search.js — server-side web-search adapter.
 - server.js — webhook, health and retained legacy HTTP API routes.
 
-The old frontend files, sandbox documents, client fragments and client-only secure-storage module are no longer part of the active build.
+The old chat frontend, client fragments and client-only secure-storage module are no longer part of the active build. The standalone sandbox above is served independently and is not part of the generated bot bundle.

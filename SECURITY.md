@@ -1,6 +1,6 @@
 # Security
 
-TG Nexus currently runs as a Telegram bot. The browser Mini App, browser chat UI, client-side JavaScript sandbox and Telegram SecureStorage integration have been removed from the active project.
+TG Nexus primarily runs as a Telegram bot. The full browser Mini App, browser chat UI and Telegram SecureStorage integration remain removed. A separate client-side JavaScript sandbox is served at `/sandbox`; it is not a chat Mini App.
 
 ## Data and credentials
 
@@ -16,6 +16,14 @@ TG Nexus currently runs as a Telegram bot. The browser Mini App, browser chat UI
 - The retained legacy /api/sync, /api/web-search and /api/send-code endpoints require signed Telegram initData, enforce request-size and rate limits, and apply the configured origin allowlist where applicable. No active browser frontend is shipped with this repository.
 - The bot's normal AI web-search tool runs server-side. WEB_SEARCH_API_KEY, when configured, is not sent to the model or exposed in bot replies.
 - HTTP security headers, HTTPS endpoint validation and bounded request handling are applied by the server.
+
+## Client-side JavaScript sandbox
+
+- The server only serves the page, editor script and isolated runtime. Code and output are exchanged between browsing contexts on the user's device and are not posted to Render, Telegram or an AI provider.
+- User code runs in a dedicated Worker created by a separate iframe with `sandbox="allow-scripts"` and without `allow-same-origin`. The iframe has an opaque origin and cannot read the parent page's DOM, cookies or origin-bound storage.
+- The runtime Content Security Policy sets `connect-src 'none'` and allows only a blob-backed Worker. Network requests, child frames, forms, WebSockets, XHR, WebRTC and storage APIs are blocked or withheld.
+- The parent and runtime communicate through a one-run `MessageChannel`. The page limits code to 50,000 characters and output to 10,000 characters. Execution is limited to 60 seconds; timeout terminates the Worker and removes the iframe.
+- This is browser-level isolation, not an operating-system virtual machine. Code can still consume CPU and memory while running. It is not intended for native binaries or as a substitute for OS-level isolation.
 
 ## Operational guidance
 

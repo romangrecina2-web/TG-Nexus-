@@ -422,12 +422,29 @@ const pendingAdminInput = new Map();
       [{ text: '🌐 ' + t('Пошук: ', 'Search: ') + (settings.internetSearch === true ? 'ON' : 'OFF'), callback_data: 'tn:search', style: settings.internetSearch === true ? 'success' : 'danger' }],
       [{ text: '↻ ' + t('Оновити', 'Refresh'), callback_data: 'tn:refresh' }]
     ];
+    const sandboxUrl = getSandboxPageUrl();
+    if (sandboxUrl) rows.push([{ text: '🧪 ' + t('Відкрити локальну пісочницю', 'Open local sandbox'), url: sandboxUrl }]);
     if (isBillingAdmin(user.id)) rows.push([{ text: '🛡️ ' + t('Адмін-панель', 'Admin panel'), callback_data: 'admin:home' }]);
     return { inline_keyboard: rows };
   }
 
+
+  function getSandboxPageUrl() {
+    const configured = String(process.env.PUBLIC_BASE_URL || process.env.RENDER_EXTERNAL_URL || '').trim();
+    if (!configured) return '';
+    try {
+      const base = new URL(configured);
+      if (base.protocol !== 'https:' || base.username || base.password) return '';
+      return new URL('/sandbox', base).toString();
+    } catch {
+      return '';
+    }
+  }
+
   function settingsMainReplyMarkup(user) {
     const rows = [[{ text: '↻ ' + uiText(user, 'Оновити', 'Refresh'), callback_data: 'tn:refresh' }]];
+    const sandboxUrl = getSandboxPageUrl();
+    if (sandboxUrl) rows.push([{ text: '🧪 ' + uiText(user, 'Відкрити локальну пісочницю', 'Open local sandbox'), url: sandboxUrl }]);
     return { inline_keyboard: rows };
   }
 
@@ -753,7 +770,15 @@ const pendingAdminInput = new Map();
     const t = (uk, en) => uiText(user, uk, en);
     const data = query.data;
     if (['tn:sandbox', 'tn:sandbox:confirm', 'tn:sandbox:cancel'].includes(data)) {
-      await safeAnswerCallback(query.id, t('JavaScript-пісочниця недоступна у версії TG Nexus лише для Telegram.', 'The JavaScript sandbox is not available in the Telegram-only version.'));
+      const sandboxUrl = getSandboxPageUrl();
+      if (!sandboxUrl) {
+        await safeAnswerCallback(query.id, t('Посилання на браузерну пісочницю ще не налаштовано.', 'The browser sandbox URL is not configured yet.'));
+        return true;
+      }
+      await safeAnswerCallback(query.id, t('Пісочниця відкривається окремою сторінкою у браузері.', 'The sandbox opens in a separate browser page.'));
+      await sendTelegramMessage(message.chat.id,
+        t('Локальна JavaScript-пісочниця: код виконується на вашому пристрої та не надсилається на сервер.', 'Local JavaScript sandbox: code runs on your device and is not sent to the server.'),
+        { reply_markup: { inline_keyboard: [[{ text: t('🧪 Відкрити пісочницю', '🧪 Open sandbox'), url: sandboxUrl }]] } });
       return true;
     }
     const premiumCallback = data === 'tn:search' || data === 'tn:timeout:custom' ||

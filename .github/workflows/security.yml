@@ -24,5 +24,6 @@ jobs:
           node --check provider-catalog.js
           node --check provider-adapters.js
           node --check web-search.js
+          node --check sandbox-ui.js
       - name: Unit tests
         run: npm test

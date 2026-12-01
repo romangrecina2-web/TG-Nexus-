@@ -1,6 +1,8 @@
 'use strict';
 
 const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
 const http = require('node:http');
 const { URL } = require('node:url');
 const { createBotChat, BOT_COMMANDS } = require('./bot-chat');
@@ -1115,6 +1117,36 @@ function scheduleWebhookMaintenance(attempt = 0) {
   if (typeof timer.unref === 'function') timer.unref();
 }
 
+
+const SANDBOX_ASSETS = Object.freeze({
+  '/sandbox': { file: 'sandbox.html', type: 'text/html; charset=utf-8', frameable: false,
+    csp: "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'none'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" },
+  '/sandbox.html': { file: 'sandbox.html', type: 'text/html; charset=utf-8', frameable: false,
+    csp: "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; frame-src 'self'; connect-src 'none'; img-src data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" },
+  '/sandbox-ui.js': { file: 'sandbox-ui.js', type: 'text/javascript; charset=utf-8', frameable: false,
+    csp: "default-src 'none'; frame-ancestors 'none'" },
+  '/sandbox-runtime.html': { file: 'sandbox-runtime.html', type: 'text/html; charset=utf-8', frameable: true,
+    csp: "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'none'; connect-src 'none'; img-src data:; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'; worker-src blob:; media-src 'none'; font-src 'none'; frame-ancestors 'self'" }
+});
+
+function serveSandboxAsset(res, pathname) {
+  const asset = SANDBOX_ASSETS[pathname];
+  if (!asset) return false;
+  const body = fs.readFileSync(path.join(__dirname, asset.file));
+  res.writeHead(200, {
+    'content-type': asset.type,
+    'content-length': body.length,
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'strict-origin',
+    'cache-control': 'no-store',
+    'content-security-policy': asset.csp,
+    'permissions-policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=(), serial=(), hid=(), clipboard-read=(), clipboard-write=()',
+    ...(asset.frameable ? {} : { 'x-frame-options': 'DENY' })
+  });
+  res.end(body);
+  return true;
+}
+
 function createServer(options = {}) {
   const webhookDependencies = options.webhookDependencies || {};
   const webSearchDependencies = options.webSearchDependencies || {};
@@ -1132,6 +1164,7 @@ function createServer(options = {}) {
         }
       }
 
+      if (req.method === 'GET' && serveSandboxAsset(res, url.pathname)) return;
       if (req.method === 'GET' && (url.pathname === '/health' || url.pathname === '/health/ready')) {
         const bot = options.botChat || botChat;
         let queue = null;
