@@ -1076,23 +1076,42 @@ test('Telegram settings buttons toggle internet search and save the state', asyn
 });
 
 
-test('Telegram-only settings hide the browser sandbox and reject stale sandbox callbacks', async () => {
-  const ctx = makeBot();
-  const userId = 123456;
-  const user = ctx.bot.store.getUser(userId);
-  user.settings = { sandbox: true, sandboxInternet: true };
-  ctx.bot.store.save();
-  await ctx.bot.handleMessage(message('/settings'));
-  const panel = ctx.editedRichMessages.at(-1).richMessage;
-  const buttons = panel.blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
-  assert.equal(buttons.some((button) => button.callback_data === 'tn:sandbox'), false);
-  assert.equal(JSON.stringify(panel.blocks).includes('Пісочниця'), false);
-  assert.equal(JSON.stringify(panel.blocks).includes('Sandbox'), false);
-  for (const [index, callback] of ['tn:sandbox', 'tn:sandbox:confirm', 'tn:sandbox:cancel'].entries()) {
-    await ctx.bot.handleCallbackQuery(callbackQuery(callback, userId, 500 + index));
-    assert.match(ctx.callbackAnswers.at(-1).text, /недоступна/);
-    assert.equal(ctx.bot.store.getUser(userId).settings.sandbox, true);
-    assert.equal(ctx.bot.store.getUser(userId).settings.sandboxInternet, true);
+test('Telegram settings provide a link to the standalone local sandbox', async () => {
+  const previousPublicBase = process.env.PUBLIC_BASE_URL;
+  const previousRenderUrl = process.env.RENDER_EXTERNAL_URL;
+  process.env.PUBLIC_BASE_URL = 'https://tg-shell-bot-api.onrender.com';
+  process.env.RENDER_EXTERNAL_URL = 'https://tg-shell-bot-api.onrender.com';
+  try {
+    const ctx = makeBot();
+    const userId = 123456;
+    const user = ctx.bot.store.getUser(userId);
+    user.settings = { sandbox: true, sandboxInternet: false };
+    ctx.bot.store.save();
+
+    await ctx.bot.handleMessage(message('/settings'));
+    const panel = ctx.editedRichMessages.at(-1).richMessage;
+    const buttons = panel.blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
+    assert.equal(buttons.some((button) => button.callback_data === 'tn:sandbox'), false);
+    assert.equal(JSON.stringify(panel.blocks).includes('Пісочниця'), false);
+    const keyboard = ctx.editedRichMessages.at(-1).replyMarkup;
+    const sandboxButton = keyboard.inline_keyboard.flat().find((button) => button.url);
+    assert.equal(sandboxButton.url, 'https://tg-shell-bot-api.onrender.com/sandbox');
+
+    for (const [index, callback] of ['tn:sandbox', 'tn:sandbox:confirm', 'tn:sandbox:cancel'].entries()) {
+      await ctx.bot.handleCallbackQuery(callbackQuery(callback, userId, 500 + index));
+      assert.match(ctx.callbackAnswers.at(-1).text, /окремою сторінкою/);
+      const linkMessage = ctx.sent.at(-1);
+      assert.match(linkMessage.text, /Локальна JavaScript-пісочниця/);
+      assert.equal(linkMessage.options.reply_markup.inline_keyboard[0][0].url,
+        'https://tg-shell-bot-api.onrender.com/sandbox');
+      assert.equal(ctx.bot.store.getUser(userId).settings.sandbox, true);
+      assert.equal(ctx.bot.store.getUser(userId).settings.sandboxInternet, false);
+    }
+  } finally {
+    if (previousPublicBase === undefined) delete process.env.PUBLIC_BASE_URL;
+    else process.env.PUBLIC_BASE_URL = previousPublicBase;
+    if (previousRenderUrl === undefined) delete process.env.RENDER_EXTERNAL_URL;
+    else process.env.RENDER_EXTERNAL_URL = previousRenderUrl;
   }
 });
 
