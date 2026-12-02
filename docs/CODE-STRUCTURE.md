@@ -36,13 +36,16 @@ To verify the generated bundle without rewriting it:
 
 The fragments are concatenated in filename order and share the original module/factory scope. Do not execute them independently.
 
-## Standalone browser sandbox
+## AI local JavaScript sandbox
 
-- `sandbox.html` — independent JavaScript editor served by the Node.js service at `/sandbox`.
-- `sandbox-ui.js` — creates a fresh sandboxed iframe for every run and communicates through MessageChannel.
-- `sandbox-runtime.html` — starts the isolated browser Worker; it is not the removed chat Mini App and does not call backend execution APIs.
+- `local-sandbox-agent.js` — in-memory one-time pairing tickets, per-user sessions, task queues and result delivery. It never evaluates JavaScript.
+- `sandbox-agent.html` and `sandbox-agent.js` — minimal browser executor page. It connects to the bot backend, receives AI tool jobs and returns output; it contains no code editor.
+- `sandbox-runtime.html` — creates a fresh sandboxed iframe and Worker for each task. The user's code runs only in this isolated browser context.
+- `src/bot/06-settings-and-callbacks.js` — AI sandbox permission toggle and one-time device pairing link.
+- `src/bot/08-provider-requests.js` — exposes `sandbox_run_javascript` to eligible models and returns the local executor's result as a tool response.
+- `server.js` — serves executor assets and authenticated `/api/sandbox-agent/*` task/result routes.
 
-The sandbox is independent of `app.js` and `src/client/*`; changes to the removed Mini App must not remove this tool.
+This executor is independent of the removed chat Mini App and does not restore its UI. A connected executor browser tab must remain active while AI tool execution is needed. It sends a five-second heartbeat; the backend revokes stale sessions and resolves waiting tool calls if the tab is suspended or closed.
 
 ## Shared backend modules
 
@@ -51,4 +54,4 @@ The sandbox is independent of `app.js` and `src/client/*`; changes to the remove
 - web-search.js — server-side web-search adapter.
 - server.js — webhook, health and retained legacy HTTP API routes.
 
-The old chat frontend, client fragments and client-only secure-storage module are no longer part of the active build. The standalone sandbox above is served independently and is not part of the generated bot bundle.
+The old chat frontend, client fragments, manual sandbox editor and client-only secure-storage module are no longer part of the active build. The small executor page and runtime are served independently; the AI tool and its settings are part of the generated bot bundle.

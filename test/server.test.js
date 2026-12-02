@@ -14,6 +14,7 @@ const {
   safeFileName,
   validateTelegramInitData
 } = require('../server');
+const { createLocalSandboxAgent } = require('../local-sandbox-agent');
 
 function signInitData({ botToken, userId = 123456, authDate }) {
   const params = new URLSearchParams();
@@ -622,3 +623,88 @@ test('terms acceptance callback saves consent and shows the localized welcome', 
   assert.equal(sent[0].richMessage.blocks[0].text, 'З поверненням до TG Nexus!');
 });
 
+
+
+
+test('serves the AI device agent and relays sandbox jobs without executing them on the server', async () => {
+  const agent = createLocalSandboxAgent();
+  const pairingUrl = agent.createPairingUrl('123456', 'https://service.example');
+  const ticket = new URLSearchParams(new URL(pairingUrl).hash.replace(/^#/, '')).get('ticket');
+  const server = createServer({ localSandboxAgent: agent });
+
+  await withListeningServer(server, async (baseUrl) => {
+    const pageResponse = await fetch(baseUrl + '/sandbox-agent');
+    assert.equal(pageResponse.status, 200);
+    assert.match(pageResponse.headers.get('content-type'), /text\/html/i);
+    assert.match(pageResponse.headers.get('content-security-policy'), /connect-src 'self'/);
+    assert.match(await pageResponse.text(), /Локальный исполнитель ИИ/);
+
+    const scriptResponse = await fetch(baseUrl + '/sandbox-agent.js');
+    assert.equal(scriptResponse.status, 200);
+    const script = await scriptResponse.text();
+    assert.match(script, /api\/sandbox-agent\/next/);
+    assert.match(script, /api\/sandbox-agent\/status/);
+    assert.match(script, /activeCancel\(\)/);
+    assert.match(script, /setAttribute\('sandbox','allow-scripts'\)/);
+    assert.doesNotMatch(script, /id="source"|textarea/);
+
+    const runtimeResponse = await fetch(baseUrl + '/sandbox-runtime.html');
+    assert.equal(runtimeResponse.status, 200);
+    assert.match(runtimeResponse.headers.get('content-security-policy'), /connect-src 'none'/);
+    assert.match(runtimeResponse.headers.get('content-security-policy'), /worker-src blob:/);
+    const runtime = await runtimeResponse.text();
+    assert.match(runtime, /new Worker\(objectUrl\)/);
+    assert.match(runtime, /worker\.terminate\(\)/);
+    assert.match(runtime, /blocked\('fetch'\)/);
+    assert.match(runtime, /disableWorkerStorage/);
+
+    const removedEditor = await fetch(baseUrl + '/sandbox');
+    assert.equal(removedEditor.status, 404);
+
+    const connectResponse = await fetch(baseUrl + '/api/sandbox-agent/connect', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ticket })
+    });
+    assert.equal(connectResponse.status, 200);
+    const connected = await connectResponse.json();
+    assert.ok(connected.sessionToken);
+    const statusResponse = await fetch(baseUrl + '/api/sandbox-agent/status', {
+      headers: { authorization: 'Bearer ' + connected.sessionToken }
+    });
+    assert.equal(statusResponse.status, 200);
+    assert.equal((await statusResponse.json()).connected, true);
+
+    const pending = agent.execute('123456', 'return 6 * 7;', { timeoutMs: 5_000 });
+    const taskResponse = await fetch(baseUrl + '/api/sandbox-agent/next', {
+      headers: { authorization: 'Bearer ' + connected.sessionToken }
+    });
+    assert.equal(taskResponse.status, 200);
+    const task = await taskResponse.json();
+    assert.equal(task.job.code, 'return 6 * 7;');
+
+    const resultResponse = await fetch(baseUrl + '/api/sandbox-agent/result', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: 'Bearer ' + connected.sessionToken
+      },
+      body: JSON.stringify({ jobId: task.job.id, status: 'ok', output: '42' })
+    });
+    assert.equal(resultResponse.status, 200);
+    assert.deepEqual(await pending, { status: 'ok', output: '42' });
+
+    await fetch(baseUrl + '/api/sandbox-agent/disconnect', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + connected.sessionToken }
+    });
+    const expiredResponse = await fetch(baseUrl + '/api/sandbox-agent/next', {
+      headers: { authorization: 'Bearer ' + connected.sessionToken }
+    });
+    assert.equal(expiredResponse.status, 401);
+    const expiredStatus = await fetch(baseUrl + '/api/sandbox-agent/status', {
+      headers: { authorization: 'Bearer ' + connected.sessionToken }
+    });
+    assert.equal(expiredStatus.status, 401);
+  });
+});

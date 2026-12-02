@@ -93,6 +93,7 @@ function makeBot(options = {}) {
     proBillingEnabled: options.proBillingEnabled,
     proPlanPrices: options.proPlanPrices,
     adminIds: options.adminIds,
+    localSandboxAgent: options.localSandboxAgent,
     sendTelegramRichMessage: async (chatId, richMessage, sendOptions) => {
       const record = {
         chatId,
@@ -950,11 +951,11 @@ test('Telegram settings command renders a compact Telegram-only control panel', 
   assert.match(sent.text, /API: provider\.example\/v1/);
   assert.match(sent.text, /API-ключ: не додано/);
   assert.doesNotMatch(sent.text, /https:\/\//);
-  assert.doesNotMatch(sent.text, /Пісочниця|Sandbox|Mini App/i);
+  assert.doesNotMatch(sent.text, /Mini App/i);
+  assert.match(sent.text, /JavaScript-пісочниця для ІІ: вимкнена/);
   const rows = sent.options.reply_markup.inline_keyboard;
   const callbacks = rows.flat().map((button) => button.callback_data).filter(Boolean);
-  for (const callback of ['tn:search', 'tn:reason', 'tn:tokens', 'tn:timeout', 'tn:prompt', 'tn:model', 'tn:providers:0', 'tn:refresh']) assert.ok(callbacks.includes(callback), 'missing: '+callback);
-  assert.equal(callbacks.includes('tn:sandbox'), false);
+  for (const callback of ['tn:search', 'tn:sandbox', 'tn:reason', 'tn:tokens', 'tn:timeout', 'tn:prompt', 'tn:model', 'tn:providers:0', 'tn:refresh']) assert.ok(callbacks.includes(callback), 'missing: '+callback);
   assert.equal(rows.flat().some((button) => button.web_app), false);
   const edited = ctx.editedRichMessages.at(-1);
   assert.ok(edited);
@@ -967,8 +968,8 @@ test('Telegram settings command renders a compact Telegram-only control panel', 
   const richCallbacks = blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons.map((button) => button.callback_data).filter(Boolean));
   assert.ok(richCallbacks.includes('tn:model'));
   assert.ok(richCallbacks.includes('tn:search'));
-  assert.equal(richCallbacks.includes('tn:sandbox'), false);
-  assert.equal(JSON.stringify(blocks).includes('Пісочниця'), false);
+  assert.ok(richCallbacks.includes('tn:sandbox'));
+  assert.match(JSON.stringify(blocks), /Пісочниця для ІІ/);
 });
 
 test('Telegram settings can edit, apply and reset the AI system prompt', async () => {
@@ -1076,43 +1077,43 @@ test('Telegram settings buttons toggle internet search and save the state', asyn
 });
 
 
-test('Telegram settings provide a link to the standalone local sandbox', async () => {
-  const previousPublicBase = process.env.PUBLIC_BASE_URL;
-  const previousRenderUrl = process.env.RENDER_EXTERNAL_URL;
-  process.env.PUBLIC_BASE_URL = 'https://tg-shell-bot-api.onrender.com';
-  process.env.RENDER_EXTERNAL_URL = 'https://tg-shell-bot-api.onrender.com';
-  try {
-    const ctx = makeBot();
-    const userId = 123456;
-    const user = ctx.bot.store.getUser(userId);
-    user.settings = { sandbox: true, sandboxInternet: false };
-    ctx.bot.store.save();
+test('Telegram settings toggle the AI sandbox and issue a one-time device pairing link', async () => {
+  const disconnected = [];
+  const pairingCalls = [];
+  const sandboxAgent = {
+    createPairingUrl(userId, baseUrl) {
+      pairingCalls.push({ userId: String(userId), baseUrl });
+      return 'https://tg-shell-bot-api.onrender.com/sandbox-agent#ticket=one-time-test-ticket';
+    },
+    isConnected() { return false; },
+    disconnectUser(userId) { disconnected.push(String(userId)); }
+  };
+  const ctx = makeBot({ localSandboxAgent: sandboxAgent });
+  const userId = 123456;
+  const user = ctx.bot.store.getUser(userId);
+  user.pro = { expiresAt: Date.now() + 60 * 60_000, trialExpiresAt: 0, payments: [{ id: 'test' }], promoRedemptions: [] };
+  ctx.bot.store.save();
 
-    await ctx.bot.handleMessage(message('/settings'));
-    const panel = ctx.editedRichMessages.at(-1).richMessage;
-    const buttons = panel.blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
-    assert.equal(buttons.some((button) => button.callback_data === 'tn:sandbox'), false);
-    assert.equal(JSON.stringify(panel.blocks).includes('Пісочниця'), false);
-    const keyboard = ctx.editedRichMessages.at(-1).replyMarkup;
-    const sandboxButton = keyboard.inline_keyboard.flat().find((button) => button.url);
-    assert.equal(sandboxButton.url, 'https://tg-shell-bot-api.onrender.com/sandbox');
+  await ctx.bot.handleMessage(message('/settings'));
+  let panel = ctx.editedRichMessages.at(-1).richMessage;
+  let buttons = panel.blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
+  let toggle = buttons.find((button) => button.callback_data === 'tn:sandbox');
+  assert.ok(toggle);
+  assert.equal(toggle.style, 'danger');
 
-    for (const [index, callback] of ['tn:sandbox', 'tn:sandbox:confirm', 'tn:sandbox:cancel'].entries()) {
-      await ctx.bot.handleCallbackQuery(callbackQuery(callback, userId, 500 + index));
-      assert.match(ctx.callbackAnswers.at(-1).text, /окремою сторінкою/);
-      const linkMessage = ctx.sent.at(-1);
-      assert.match(linkMessage.text, /Локальна JavaScript-пісочниця/);
-      assert.equal(linkMessage.options.reply_markup.inline_keyboard[0][0].url,
-        'https://tg-shell-bot-api.onrender.com/sandbox');
-      assert.equal(ctx.bot.store.getUser(userId).settings.sandbox, true);
-      assert.equal(ctx.bot.store.getUser(userId).settings.sandboxInternet, false);
-    }
-  } finally {
-    if (previousPublicBase === undefined) delete process.env.PUBLIC_BASE_URL;
-    else process.env.PUBLIC_BASE_URL = previousPublicBase;
-    if (previousRenderUrl === undefined) delete process.env.RENDER_EXTERNAL_URL;
-    else process.env.RENDER_EXTERNAL_URL = previousRenderUrl;
-  }
+  await ctx.bot.handleCallbackQuery(callbackQuery('tn:sandbox', userId, 700));
+  assert.equal(ctx.bot.store.getUser(userId).settings.sandbox, true);
+  assert.equal(ctx.bot.store.getUser(userId).settings.sandboxInternet, false);
+  assert.equal(pairingCalls.length, 1);
+  assert.equal(pairingCalls[0].userId, String(userId));
+  const pairingMessage = ctx.sent.at(-1);
+  assert.match(pairingMessage.text, /Пісочницю дозволено для ІІ/);
+  assert.equal(pairingMessage.options.reply_markup.inline_keyboard[0][0].url,
+    'https://tg-shell-bot-api.onrender.com/sandbox-agent#ticket=one-time-test-ticket');
+
+  await ctx.bot.handleCallbackQuery(callbackQuery('tn:sandbox', userId, 701));
+  assert.equal(ctx.bot.store.getUser(userId).settings.sandbox, false);
+  assert.deepEqual(disconnected, [String(userId)]);
 });
 
 test('Telegram settings token and reasoning menus render as rich selection cards', async () => {
@@ -1754,6 +1755,86 @@ test('Telegram bot uses built-in web search when no search API endpoint is confi
   assert.match(searchRequests[0].body, /q=current\+date\+today/);
   const stored = ctx.bot.store.getUser(userId);
   assert.equal(stored.chats[0].messages.at(-1).content, 'Дата проверена по источнику.');
+});
+
+test('Telegram AI uses the sandbox tool and receives the result from the connected user device', async () => {
+  const modelRequests = [];
+  const executions = [];
+  let modelRound = 0;
+  const ctx = makeBot({
+    localSandboxAgent: {
+      execute: async (userId, code, executionOptions) => {
+        executions.push({ userId: String(userId), code, executionOptions });
+        return { status: 'ok', output: 'Результат: 42' };
+      }
+    },
+    fetchImpl: async (url, request) => {
+      assert.equal(String(url), 'https://api.deepseek.com/v1/chat/completions');
+      const payload = JSON.parse(request.body);
+      modelRequests.push(payload);
+      if (modelRound++ === 0) {
+        const tool = payload.tools.find((item) => item.function && item.function.name === 'sandbox_run_javascript');
+        assert.ok(tool, 'sandbox tool should be offered to the model when enabled');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{
+              message: {
+                role: 'assistant',
+                content: null,
+                tool_calls: [{
+                  id: 'call_local_sandbox_1',
+                  type: 'function',
+                  function: {
+                    name: 'sandbox_run_javascript',
+                    arguments: JSON.stringify({ code: 'console.log(6 * 7); return 42;' })
+                  }
+                }]
+              },
+              finish_reason: 'tool_calls'
+            }]
+          })
+        };
+      }
+      const result = payload.messages.find((item) =>
+        item.role === 'tool' && item.tool_call_id === 'call_local_sandbox_1');
+      assert.ok(result);
+      assert.match(result.content, /Статус локального выполнения: ok/);
+      assert.match(result.content, /Результат: 42/);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          choices: [{ message: { role: 'assistant', content: 'JavaScript выполнен на вашем устройстве: 42.' } }]
+        })
+      };
+    }
+  });
+
+  const userId = 781003;
+  const user = ctx.bot.store.getUser(userId);
+  user.pro = { expiresAt: Date.now() + 60 * 60_000, payments: [{ id: 'test' }], promoRedemptions: [] };
+  await ctx.bot.setApiKey(userId, 'provider-key', 'https://api.deepseek.com/v1');
+  const updated = ctx.bot.store.getUser(userId);
+  updated.pro = user.pro;
+  updated.settings = { ...updated.settings, sandbox: true, sandboxInternet: false, sandboxTimeout: 120 };
+  updated.model = 'deepseek-chat';
+  updated.modelExplicit = true;
+  if (updated.chats[0]) updated.chats[0].model = 'deepseek-chat';
+  ctx.bot.store.save();
+
+  await ctx.bot.handleMessage(message('Проверь вычисление в JavaScript', userId, 10023));
+
+  assert.equal(modelRequests.length, 2);
+  assert.deepEqual(executions, [{
+    userId: String(userId),
+    code: 'console.log(6 * 7); return 42;',
+    executionOptions: { timeoutMs: 120_000 }
+  }]);
+  assert.ok(ctx.richMessages.length > 0, 'the assistant response should be delivered to Telegram');
+  assert.match(JSON.stringify(ctx.richMessages.at(-1).richMessage),
+    /JavaScript выполнен на вашем устройстве: 42\./);
 });
 
 test('model selector opens a rich catalogue and selects a model into the active settings', async () => {
