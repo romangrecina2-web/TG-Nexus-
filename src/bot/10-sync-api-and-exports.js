@@ -167,6 +167,8 @@
     getWorkerStats,
     sendMessage,
     sendRichMessage,
+    withMessageThread,
+    ensureTelegramTopic,
     store,
     apiBaseUrl
   };
