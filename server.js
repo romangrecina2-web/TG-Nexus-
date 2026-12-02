@@ -399,15 +399,16 @@ async function sendRichOrText(targetBot, chatId, richMessage, text, options = {}
 async function withUserTelegramTopic(targetBot, userId, topicKey, topicTitle, callback) {
   if (targetBot && typeof targetBot.ensureTelegramTopic === 'function' &&
       typeof targetBot.withMessageThread === 'function') {
+    let threadId = null;
     try {
-      const threadId = await targetBot.ensureTelegramTopic(userId, topicKey, topicTitle);
-      return await targetBot.withMessageThread(threadId, callback);
+      threadId = await targetBot.ensureTelegramTopic(userId, topicKey, topicTitle);
     } catch (error) {
       console.warn('Telegram topic routing is unavailable; using the General chat.', {
         topic: topicKey,
         telegramErrorCode: Number(error && error.telegramErrorCode) || null
       });
     }
+    if (threadId) return await targetBot.withMessageThread(threadId, callback);
   }
   return callback();
 }
