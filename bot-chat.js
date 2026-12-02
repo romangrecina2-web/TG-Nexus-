@@ -920,6 +920,12 @@ function createBotChat(options = {}) {
     apiBaseUrl
   });
   const updateContext = new AsyncLocalStorage();
+  let telegramTopicsEnabled = options.telegramTopicsEnabled === true;
+
+  function setTelegramTopicsEnabled(enabled) {
+    telegramTopicsEnabled = enabled === true;
+    return telegramTopicsEnabled;
+  }
 
   function optionsForCurrentTopic(sendOptions = {}) {
     const result = { ...sendOptions };
@@ -2586,6 +2592,7 @@ const pendingAdminInput = new Map();
   }
 
   async function ensureTelegramTopic(userId, kind, title, chatId = null) {
+    if (!telegramTopicsEnabled) return null;
     if (!store.enabled) throw new Error('Encrypted storage is not configured.');
     const id = Number(userId);
     if (!Number.isSafeInteger(id) || id <= 0) throw new TypeError('Invalid Telegram user ID.');
@@ -4878,8 +4885,8 @@ async function handlePromoListCommand(chatId, userId) {
         }
         store.save();
         await sendText(chatId, topicCreated
-          ? 'Создан чат «' + chat.title + '». Его история будет храниться в отдельной теме Telegram.'
-          : 'Создан чат «' + chat.title + '», но Telegram не смог создать отдельную тему. Пока используется общий чат.');
+          ? 'Создан и выбран чат «' + chat.title + '». Его история будет храниться в отдельной теме Telegram.'
+          : 'Создан и выбран чат «' + chat.title + '». Telegram пока недоступен для создания темы, поэтому используется общий чат.');
         return true;
       }
       if (command === 'chat_equip') {
@@ -6329,6 +6336,7 @@ async function handleModelCatalogCallback(query, user, data) {
     sendRichMessage,
     withMessageThread,
     ensureTelegramTopic,
+    setTelegramTopicsEnabled,
     store,
     apiBaseUrl
   };
