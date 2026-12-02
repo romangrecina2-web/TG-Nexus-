@@ -37,6 +37,51 @@
     return user.chats.find((chat) => chat.id === user.activeChatId) || null;
   }
 
+  function ensureTelegramTopicMap(user) {
+    if (!user.telegramTopics || typeof user.telegramTopics !== 'object' || Array.isArray(user.telegramTopics)) {
+      user.telegramTopics = { welcome: null, settings: null, chats: {} };
+    }
+    if (!user.telegramTopics.chats || typeof user.telegramTopics.chats !== 'object' || Array.isArray(user.telegramTopics.chats)) {
+      user.telegramTopics.chats = {};
+    }
+    return user.telegramTopics;
+  }
+
+  async function ensureTelegramTopic(userId, kind, title, chatId = null) {
+    if (!store.enabled) throw new Error('Encrypted storage is not configured.');
+    const id = Number(userId);
+    if (!Number.isSafeInteger(id) || id <= 0) throw new TypeError('Invalid Telegram user ID.');
+    if (!['welcome', 'settings', 'chat'].includes(kind)) throw new TypeError('Invalid Telegram topic kind.');
+    const user = store.getUser(id);
+    user.id = String(id);
+    const topics = ensureTelegramTopicMap(user);
+    const chatKey = kind === 'chat' ? String(chatId || '') : '';
+    if (kind === 'chat' && (!chatKey || !user.chats.some((chat) => chat && chat.id === chatKey))) {
+      throw new Error('The internal chat for this Telegram topic was not found.');
+    }
+    const existing = Number(kind === 'chat' ? topics.chats[chatKey] : topics[kind]);
+    if (Number.isSafeInteger(existing) && existing > 0) return existing;
+
+    const topicName = String(title || (kind === 'welcome' ? 'Welcome' : kind === 'settings' ? 'Settings' : 'Chat'))
+      .replace(/\s+/g, ' ').trim().slice(0, 128) || 'TG Nexus';
+    const created = await telegramRequest('createForumTopic', { chat_id: id, name: topicName });
+    const threadId = Number(created && created.message_thread_id);
+    if (!Number.isSafeInteger(threadId) || threadId <= 0) {
+      throw new Error('Telegram did not return a valid message_thread_id for the new topic.');
+    }
+    if (kind === 'chat') topics.chats[chatKey] = threadId;
+    else topics[kind] = threadId;
+    store.save();
+    return threadId;
+  }
+
+  function findChatByTelegramThread(user, messageThreadId) {
+    const threadId = Number(messageThreadId);
+    if (!Number.isSafeInteger(threadId) || threadId <= 0) return null;
+    const topics = ensureTelegramTopicMap(user);
+    return user.chats.find((chat) => chat && Number(topics.chats[chat.id]) === threadId) || null;
+  }
+
   function chatListText(user) {
     const t = (uk, en) => uiText(user, uk, en);
     if (!user.chats.length) return t('Чатів поки немає. Створіть перший командою /add_chat.', 'There are no chats yet. Create the first one with /add_chat.');
