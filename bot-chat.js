@@ -1707,7 +1707,7 @@ const pendingAdminInput = new Map();
       ]),
       modelCatalogBlocksButtons([
         modelCatalogButton('🌐 ' + t('Пошук: ', 'Search: ') + (searchEnabled ? 'ON' : 'OFF'), 'tn:search', searchEnabled ? 'success' : 'danger'),
-        modelCatalogButton('🧪 ' + t('Пісочниця: ', 'Sandbox: ') + (sandboxEnabled ? 'ON' : 'OFF'), 'tn:sandbox', sandboxEnabled ? 'success' : 'danger')
+        modelCatalogButton('🧪 ' + t('Пісочниця ІІ: ', 'AI sandbox: ') + (sandboxEnabled ? 'ON' : 'OFF'), 'tn:sandbox', sandboxEnabled ? 'success' : 'danger')
       ])
     ];
     if (isBillingAdmin(user.id)) {
