@@ -656,6 +656,7 @@ test('serves the AI device agent and relays sandbox jobs without executing them 
     assert.match(runtime, /new Worker\(objectUrl\)/);
     assert.match(runtime, /worker\.terminate\(\)/);
     assert.match(runtime, /blocked\('fetch'\)/);
+    assert.match(runtime, /disableWorkerStorage/);
 
     const removedEditor = await fetch(baseUrl + '/sandbox');
     assert.equal(removedEditor.status, 404);
