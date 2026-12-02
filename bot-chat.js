@@ -4943,14 +4943,17 @@ async function handlePromoListCommand(chatId, userId) {
         'refund', 'promo_create', 'promo_disable', 'promo_list'
       ]);
       if (parsed && settingsCommands.has(parsed.name) && store.enabled) {
+        let settingsThreadId = null;
         try {
           const user = store.getUser(message.from.id);
           const settingsTitle = uiText(user, 'Налаштування', 'Settings');
-          const threadId = await ensureTelegramTopic(message.from.id, 'settings', settingsTitle);
-          const routedMessage = { ...message, message_thread_id: threadId };
-          return await withMessageThread(threadId, () => processMessage(routedMessage, parsed, text, imageAttachment));
+          settingsThreadId = await ensureTelegramTopic(message.from.id, 'settings', settingsTitle);
         } catch {
           // Keep commands usable in General if topic creation is unavailable.
+        }
+        if (settingsThreadId) {
+          const routedMessage = { ...message, message_thread_id: settingsThreadId };
+          return await withMessageThread(settingsThreadId, () => processMessage(routedMessage, parsed, text, imageAttachment));
         }
       }
       return await processMessage(message, parsed, text, imageAttachment);
