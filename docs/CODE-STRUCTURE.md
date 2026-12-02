@@ -30,6 +30,7 @@ To verify the generated bundle without rewriting it:
 | 07-chat-and-provider-commands.js | Chat, key, provider and model commands |
 | 08-provider-requests.js | Provider request construction, tools and error normalization |
 | 09-billing-and-promos.js | Telegram Stars invoices, trial access, PRO and promo codes |
+| 09-github-connectors.js | GitHub MCP menu, repository picker and callback handlers |
 | 09-message-processing-and-workers.js | Incoming message processing and queued workers |
 | 09-model-catalog.js | Telegram model catalogue, provider search, filters and model selection |
 | 10-sync-api-and-exports.js | User state access, legacy sync compatibility and module exports |
@@ -49,6 +50,7 @@ This executor is independent of the removed chat Mini App and does not restore i
 
 ## Shared backend modules
 
+- `connectors/github-mcp.js` — GitHub App OAuth, repository-scoped installation tokens and official read-only GitHub MCP client. Loaded directly by `server.js`, not concatenated into `bot-chat.js`.
 - provider-adapters.js and provider-catalog.js — provider request formats and provider definitions.
 - model-catalog.js — model metadata and catalogue helpers used by the Telegram bot.
 - web-search.js — server-side web-search adapter.

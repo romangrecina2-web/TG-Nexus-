@@ -17,6 +17,16 @@ TG Nexus primarily runs as a Telegram bot. The full browser Mini App, browser ch
 - The bot's normal AI web-search tool runs server-side. WEB_SEARCH_API_KEY, when configured, is not sent to the model or exposed in bot replies.
 - HTTP security headers, HTTPS endpoint validation and bounded request handling are applied by the server.
 
+## GitHub MCP connector
+
+- TG Nexus connects to the official GitHub Remote MCP server over HTTPS and connects to `https://api.githubcopilot.com/mcp/` with `X-MCP-Toolsets` restricted to `repos,issues,pull_requests,git` and `X-MCP-Readonly` enabled.
+- GitHub App installation tokens are minted server-side and narrowed to the one repository selected by the Telegram user. The token is short-lived and requests only Contents, Issues and Pull requests read permissions.
+- The model receives only read-only tool schemas and bounded tool results. The GitHub token and GitHub App private key are never included in prompts or tool outputs.
+- The backend filters discovered tools, rejects cross-repository arguments, scopes search queries to the selected repository, enforces per-call and response limits, and blocks common secret-file paths from direct file reads. GitHub content is untrusted input and may contain prompt-injection text.
+- Disconnecting GitHub in TG Nexus deletes local credentials but does not uninstall the GitHub App. The user can separately remove the App installation from GitHub settings.
+- OAuth callback uses a signed, one-time state, PKCE, a ten-minute pending transaction, HTTPS only, and no-store response headers. GitHub App secrets belong only in Render secret environment variables.
+- The connector stores OAuth data in the existing AES-256-GCM encrypted store. A persistent DATA_DIR is required to retain authorization across Render Free service replacement.
+
 ## AI local JavaScript sandbox
 
 - The AI backend receives the model's proposed JavaScript, places the task in an in-memory per-user queue and sends it to the paired browser executor. The server does not evaluate or run the JavaScript. The execution result is returned to the backend so it can be supplied to the model as a tool result; therefore the code and result do transit the service, but are not written to application logs or persistent storage by the executor.

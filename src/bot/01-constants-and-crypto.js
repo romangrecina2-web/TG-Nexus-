@@ -36,6 +36,7 @@ const BOT_COMMANDS = [
   { command: 'test', description: 'Проверить реальный запрос к API' },
   { command: 'version', description: 'Показать версию backend' },
   { command: 'settings', description: 'Показать настройки ИИ' },
+  { command: 'connectors', description: 'Подключить GitHub к ИИ' },
   { command: 'pro', description: 'Посмотреть тарифы TG Nexus PRO' },
   { command: 'mypro', description: 'Проверить статус PRO' },
   { command: 'promocode', description: 'Активировать промокод' },
