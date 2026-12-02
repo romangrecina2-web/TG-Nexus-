@@ -54,7 +54,7 @@ test('each Telegram user authorizes and stores an independent GitHub account', a
         if (token === 'oauth-token-alice-code') {
           return jsonResponse({ id: 101, login: 'alice-github' });
         }
-        if (token === 'oauth-token-bob-code-123-123') {
+        if (token === 'oauth-token-bob-code-123') {
           return jsonResponse({ id: 202, login: 'bob-github' });
         }
       }
