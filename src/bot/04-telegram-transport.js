@@ -20,6 +20,12 @@ function createBotChat(options = {}) {
     apiBaseUrl
   });
   const updateContext = new AsyncLocalStorage();
+  let telegramTopicsEnabled = options.telegramTopicsEnabled === true;
+
+  function setTelegramTopicsEnabled(enabled) {
+    telegramTopicsEnabled = enabled === true;
+    return telegramTopicsEnabled;
+  }
 
   function optionsForCurrentTopic(sendOptions = {}) {
     const result = { ...sendOptions };
