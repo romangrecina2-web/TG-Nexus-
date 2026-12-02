@@ -20,7 +20,7 @@ TG Nexus primarily runs as a Telegram bot. The full browser Mini App, browser ch
 ## GitHub MCP connector
 
 - TG Nexus connects to the official GitHub Remote MCP server over HTTPS and connects to `https://api.githubcopilot.com/mcp/` with `X-MCP-Toolsets` restricted to `repos,issues,pull_requests,git` and `X-MCP-Readonly` enabled.
-- GitHub App installation tokens are minted server-side and narrowed to the one repository selected by the Telegram user. The token is short-lived and requests only Contents, Issues and Pull requests read permissions.
+- GitHub App installation tokens are minted server-side and narrowed to the one repository selected by the Telegram user. The token is short-lived and requests only Contents, Issues and Pull requests read permissions. Each Telegram user has a separate OAuth identity, encrypted credential record, installation selection and repository selection; the administrator's GitHub login is never reused for other users.
 - The model receives only read-only tool schemas and bounded tool results. The GitHub token and GitHub App private key are never included in prompts or tool outputs.
 - The backend filters discovered tools, rejects cross-repository arguments, scopes search queries to the selected repository, enforces per-call and response limits, and blocks common secret-file paths from direct file reads. GitHub content is untrusted input and may contain prompt-injection text.
 - Disconnecting GitHub in TG Nexus deletes local credentials but does not uninstall the GitHub App. The user can separately remove the App installation from GitHub settings.

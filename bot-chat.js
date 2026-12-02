@@ -2,6 +2,7 @@
  * Source: src/bot/*.js
  * Rebuild with: npm run build
  */
+
 'use strict';
 
 const crypto = require('node:crypto');
@@ -3967,8 +3968,8 @@ async function handlePromoListCommand(chatId, userId) {
       await renderGitHubConnectorMessage(
         chatId, user,
         t(
-          'GitHub-конектор ще не налаштований на сервері.\n\nАдміністратору потрібно додати змінні GitHub App у Render:\n',
-          'The GitHub connector is not configured on the server yet.\n\nThe administrator must add these GitHub App variables in Render:\n'
+          'GitHub-конектор ще не налаштований на сервері.\n\nАдміністратор має один раз налаштувати спільну реєстрацію TG Nexus GitHub App у Render. Це НЕ підключає GitHub-акаунт адміністратора до користувачів. Після налаштування кожен користувач окремо увійде у власний GitHub і вибере лише свої репозиторії.\n\nПотрібні змінні Render:\n',
+          'The GitHub connector is not configured on the server yet.\n\nAn administrator must configure the shared TG Nexus GitHub App registration in Render once. This does NOT connect the administrator’s GitHub account to users. After setup, every Telegram user signs in to their own GitHub account and selects only their own repositories.\n\nRequired Render variables:\n'
         ) + missing.map((name) => '• ' + name).join('\n') +
         t('\n\nСекретні значення не надсилайте в Telegram.',
           '\n\nDo not send secret values in Telegram.'),
@@ -3985,8 +3986,8 @@ async function handlePromoListCommand(chatId, userId) {
       await renderGitHubConnectorMessage(
         chatId, user,
         t(
-          'GitHub не подключён.\n\nНажмите кнопку ниже. Откроется официальный сайт GitHub, где вы разрешите TG Nexus подключиться к вашему аккаунту.',
-          'GitHub is not connected.\n\nPress the button below. GitHub will open and ask you to authorize TG Nexus for your account.'
+          'Ваш GitHub ещё не подключён. Нажмите кнопку ниже и войдите именно в тот GitHub-аккаунт, который хотите привязать к ЭТОМУ Telegram-профилю. Каждый пользователь TG Nexus подключает собственный аккаунт независимо от остальных.',
+          'Your GitHub is not connected yet. Press the button below and sign in to the GitHub account you want linked to THIS Telegram profile. Every TG Nexus user connects their own account independently.'
         ),
         rows, query
       );
@@ -4056,13 +4057,13 @@ async function handlePromoListCommand(chatId, userId) {
     ];
     await renderGitHubConnectorMessage(
       chatId, user,
-      t('GitHub подключён: ', 'GitHub connected: ') + '@' + status.login +
-      '\n' + t('Репозиторий: ', 'Repository: ') + status.selectedRepository +
+      t('Ваш GitHub-аккаунт: ', 'Your GitHub account: ') + '@' + status.login +
+      '\n' + t('Репозиторий этого Telegram-профиля: ', 'Repository for this Telegram profile: ') + status.selectedRepository +
       '\n' + t('Доступ ИИ: ', 'AI access: ') +
       (enabled ? t('разрешён (только чтение)', 'enabled (read-only)') : t('выключен', 'disabled')) +
       '\n\n' + t(
-        'ИИ сможет читать код, коммиты, Issues и Pull Requests только выбранного репозитория. Изменение и удаление данных отключены.',
-        'AI can read code, commits, Issues and Pull Requests only in the selected repository. Editing and deleting data are disabled.'
+        'Это подключение принадлежит только вашему Telegram-профилю. Другие пользователи должны отдельно авторизовать свои GitHub-аккаунты. ИИ сможет читать код, коммиты, Issues и Pull Requests только выбранного вами репозитория; изменение и удаление данных отключены.',
+        'This connection belongs only to your Telegram profile. Other users must authorize their own GitHub accounts separately. AI can read code, commits, Issues and Pull Requests only in the repository you selected; editing and deleting data are disabled.'
       ),
       rows, query
     );

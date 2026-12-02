@@ -1,12 +1,12 @@
 # GitHub MCP connector
 
-The first TG Nexus connector is the official remote GitHub MCP server. The initial release is read-only and requires an explicit per-user repository selection.
+The first TG Nexus connector is the official remote GitHub MCP server. The GitHub App registration is shared infrastructure for the TG Nexus service; it is not a shared GitHub user identity. Every Telegram user performs their own GitHub OAuth login, receives a separately stored token, selects their own installation and repository, and can disconnect independently. The initial release is read-only and requires an explicit per-user repository selection.
 
 ## Architecture
 
 1. Telegram user starts the connection with /connectors.
-2. TG Nexus redirects the user to GitHub App OAuth authorization. The OAuth state is signed with the server encryption secret, is single-use, and expires after ten minutes. PKCE is used for the authorization code exchange.
-3. The user installs the TG Nexus GitHub App and selects the repositories the App may access.
+2. TG Nexus redirects that specific Telegram user to GitHub App OAuth authorization. The OAuth state includes that Telegram user's ID and is signed with the server encryption secret, is single-use, and expires after ten minutes. PKCE is used for the authorization code exchange. The resulting GitHub login and OAuth tokens are saved only in that Telegram user's encrypted profile; no administrator/owner GitHub account token is shared with other users.
+3. That same user installs the TG Nexus GitHub App under their own GitHub account or organization and selects the repositories the App may access. Each TG Nexus user has a separate GitHub App installation.
 4. TG Nexus lists installations available to the authenticated GitHub user and the repositories belonging to the selected installation.
 5. The user selects one repository. TG Nexus requests a short-lived GitHub App installation token limited to that repository and to contents:read, issues:read, and pull_requests:read.
 6. When AI access is enabled, the backend connects to https://api.githubcopilot.com/mcp/ (with X-MCP-Toolsets and X-MCP-Readonly headers), requests only repos,issues,pull_requests,git toolsets and passes discovered read-only tools to the active model through the existing Provider Adapter.
@@ -64,7 +64,7 @@ Render Free uses an ephemeral filesystem. The connector will work during a runni
 
 ## Read-only security boundary
 
-- GitHub MCP endpoint path is /mcp/readonly.
+- GitHub MCP endpoint is https://api.githubcopilot.com/mcp/; read-only mode is enforced with X-MCP-Readonly: true.
 - Only repos, issues, pull_requests, and git toolsets are requested.
 - X-MCP-Readonly and X-MCP-Lockdown are enabled.
 - Write, delete, merge, comment, review, workflow-dispatch and repository-discovery tools are excluded from the model tool list.
@@ -78,4 +78,4 @@ This is a first read-only integration. Repository writes, creating branches, com
 
 ## Tests
 
-test/github-mcp.test.js covers read-only tool filtering, namespacing, search scoping, cross-repository argument rejection, secret-path filtering and schema normalization. The existing provider adapter tests cover the normalized OpenAI, Anthropic and Responses API function-call formats.
+test/github-mcp.test.js covers read-only tool filtering, namespacing, search scoping, cross-repository argument rejection, secret-path filtering and schema normalization. test/github-mcp-users.test.js verifies that two Telegram users complete separate OAuth logins and keep different GitHub identities and tokens in separate encrypted user records. The AI integration test covers model tool calls.
