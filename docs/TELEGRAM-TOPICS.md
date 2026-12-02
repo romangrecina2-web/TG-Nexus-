@@ -12,7 +12,7 @@ The internal chat UUID remains the source of truth for AI history. Telegram's `m
 
 ## API configuration
 
-At backend startup, `server.js` calls Bot API `setMySettings` with. Internal topic creation and routing are enabled only after this API call succeeds; otherwise TG Nexus keeps the original General-chat behavior:
+At backend startup, `server.js` calls the Bot API method `setMySettings` with the following values. Internal topic creation and routing are enabled only after Telegram confirms the call; otherwise TG Nexus keeps the original General-chat behavior:
 
 ```json
 {
