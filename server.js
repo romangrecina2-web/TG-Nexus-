@@ -1109,6 +1109,9 @@ async function configureWebhook() {
         has_topic_sidebar: true
       });
       webhookDiagnostics.topicsEnabled = true;
+      if (botChat && typeof botChat.setTelegramTopicsEnabled === 'function') {
+        botChat.setTelegramTopicsEnabled(true);
+      }
     } catch (error) {
       webhookDiagnostics.topicsEnabled = false;
       console.error('Telegram private-chat Topics could not be enabled.', {
