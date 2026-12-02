@@ -4876,17 +4876,21 @@ async function handlePromoListCommand(chatId, userId) {
       if (command === 'add_chat') {
         const title = parsed.args || nextChatTitle(user);
         const chat = createChat(user, title);
-        let topicCreated = false;
+        let chatThreadId = null;
         try {
-          await ensureTelegramTopic(message.from.id, 'chat', chat.title, chat.id);
-          topicCreated = true;
+          chatThreadId = await ensureTelegramTopic(message.from.id, 'chat', chat.title, chat.id);
         } catch {
           // The internal chat remains usable in General if Telegram cannot create a topic.
         }
         store.save();
-        await sendText(chatId, topicCreated
-          ? 'Создан и выбран чат «' + chat.title + '». Его история будет храниться в отдельной теме Telegram.'
-          : 'Создан и выбран чат «' + chat.title + '». Telegram пока недоступен для создания темы, поэтому используется общий чат.');
+        const confirmation = chatThreadId
+          ? 'Создан и выбран чат «' + chat.title + '». Его история будет храниться в этой теме.'
+          : 'Создан и выбран чат «' + chat.title + '». Telegram пока недоступен для создания темы, поэтому используется общий чат.';
+        if (chatThreadId) {
+          await withMessageThread(chatThreadId, () => sendText(chatId, confirmation));
+        } else {
+          await sendText(chatId, confirmation);
+        }
         return true;
       }
       if (command === 'chat_equip') {
