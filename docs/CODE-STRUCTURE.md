@@ -7,6 +7,7 @@ TG Nexus is built as a Telegram bot. The browser Mini App and its source directo
 - server.js — HTTP server, Telegram webhook, health checks, consent flow and authenticated legacy API routes.
 - bot-chat.js — generated Telegram bot runtime imported by server.js.
 - scripts/build.js — concatenates the ordered source fragments from src/bot/ into bot-chat.js.
+- Telegram private Topics — Welcome, Settings and one isolated Telegram topic per internal AI chat; see [TELEGRAM-TOPICS.md](TELEGRAM-TOPICS.md).
 
 Do not edit bot-chat.js directly. Edit the source fragments and run:
 
