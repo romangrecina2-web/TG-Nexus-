@@ -54,7 +54,7 @@ test('each Telegram user authorizes and stores an independent GitHub account', a
         if (token === 'oauth-token-alice-code') {
           return jsonResponse({ id: 101, login: 'alice-github' });
         }
-        if (token === 'oauth-token-bob-code') {
+        if (token === 'oauth-token-bob-code-123-123') {
           return jsonResponse({ id: 202, login: 'bob-github' });
         }
       }
@@ -98,7 +98,7 @@ test('each Telegram user authorizes and stores an independent GitHub account', a
       url: '/github/callback?code=alice-code&state=' + encodeURIComponent(aliceState)
     }, aliceResponse);
     await connector.handleOAuthCallback({
-      url: '/github/callback?code=bob-code&state=' + encodeURIComponent(bobState)
+      url: '/github/callback?code=bob-code-123&state=' + encodeURIComponent(bobState)
     }, bobResponse);
 
     assert.equal(aliceResponse.status, 200);
