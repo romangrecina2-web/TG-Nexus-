@@ -1800,7 +1800,7 @@ test('Telegram AI uses the sandbox tool and receives the result from the connect
       const result = payload.messages.find((item) =>
         item.role === 'tool' && item.tool_call_id === 'call_local_sandbox_1');
       assert.ok(result);
-      assert.match(result.content, /Статус локального виконання: ok/);
+      assert.match(result.content, /Статус локального выполнения: ok/);
       assert.match(result.content, /Результат: 42/);
       return {
         ok: true,
