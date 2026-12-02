@@ -48,6 +48,7 @@
   }
 
   async function ensureTelegramTopic(userId, kind, title, chatId = null) {
+    if (!telegramTopicsEnabled) return null;
     if (!store.enabled) throw new Error('Encrypted storage is not configured.');
     const id = Number(userId);
     if (!Number.isSafeInteger(id) || id <= 0) throw new TypeError('Invalid Telegram user ID.');
