@@ -38,6 +38,18 @@ services:
         value: nvidia/nemotron-3-ultra-550b-a55b:free
       - key: BOT_DATA_ENCRYPTION_KEY
         generateValue: true
+      - key: GITHUB_APP_ID
+        sync: false
+      - key: GITHUB_APP_SLUG
+        sync: false
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: GITHUB_APP_PRIVATE_KEY
+        sync: false
+      - key: GITHUB_CALLBACK_URL
+        sync: false
       - key: DATA_DIR
         value: ./data
       - key: UPDATE_WORKER_CONCURRENCY

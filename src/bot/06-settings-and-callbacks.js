@@ -232,6 +232,9 @@ const pendingAdminInput = new Map();
       modelCatalogBlocksButtons([
         modelCatalogButton('🌐 ' + t('Пошук: ', 'Search: ') + (searchEnabled ? 'ON' : 'OFF'), 'tn:search', searchEnabled ? 'success' : 'danger'),
         modelCatalogButton('🧪 ' + t('Пісочниця ІІ: ', 'AI sandbox: ') + (sandboxEnabled ? 'ON' : 'OFF'), 'tn:sandbox', sandboxEnabled ? 'success' : 'danger')
+      ]),
+      modelCatalogBlocksButtons([
+        modelCatalogButton('🔗 ' + t('Конектори', 'Connectors'), 'tn:connectors')
       ])
     ];
     if (isBillingAdmin(user.id)) {
@@ -429,6 +432,7 @@ const pendingAdminInput = new Map();
       ],
       [{ text: '🌐 ' + t('Пошук: ', 'Search: ') + (settings.internetSearch === true ? 'ON' : 'OFF'), callback_data: 'tn:search', style: settings.internetSearch === true ? 'success' : 'danger' }],
       [{ text: '🧪 ' + t('Пісочниця для ІІ: ', 'AI sandbox: ') + (settings.sandbox === true ? 'ON' : 'OFF'), callback_data: 'tn:sandbox', style: settings.sandbox === true ? 'success' : 'danger' }],
+      [{ text: '🔗 ' + t('Конекторы', 'Connectors'), callback_data: 'tn:connectors' }],
       [{ text: '↻ ' + t('Оновити', 'Refresh'), callback_data: 'tn:refresh' }]
     ];
     if (isBillingAdmin(user.id)) rows.push([{ text: '🛡️ ' + t('Адмін-панель', 'Admin panel'), callback_data: 'admin:home' }]);
@@ -745,7 +749,8 @@ const pendingAdminInput = new Map();
     if (!query || typeof query.id !== 'string' || typeof query.data !== 'string' ||
         (!query.data.startsWith('tn:') && !query.data.startsWith('mc:') &&
          !query.data.startsWith('terms:') && !query.data.startsWith('pro:') &&
-         !query.data.startsWith('regen:') && !query.data.startsWith('admin:'))) return false;
+         !query.data.startsWith('regen:') && !query.data.startsWith('admin:') &&
+         !query.data.startsWith('gh:'))) return false;
 
     const message = query.message;
     const userId = query.from && query.from.id;
@@ -770,6 +775,13 @@ const pendingAdminInput = new Map();
 
     const t = (uk, en) => uiText(user, uk, en);
     const data = query.data;
+    if (data === 'tn:connectors') {
+      await sendGitHubConnectorPanel(message.chat.id, user, query);
+      return true;
+    }
+    if (data.startsWith('gh:')) {
+      return await handleGitHubConnectorCallback(query, user, data);
+    }
     const premiumCallback = data === 'tn:search' || data === 'tn:sandbox' || data === 'tn:timeout:custom' ||
       /^tn:t:(2000|4000|8000|16000|32000)$/.test(data) ||
       /^tn:timeout:(180|300|600|1800|3600|7200)$/.test(data) ||

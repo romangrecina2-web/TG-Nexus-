@@ -7,6 +7,7 @@ const http = require('node:http');
 const { URL } = require('node:url');
 const { createBotChat, BOT_COMMANDS } = require('./bot-chat');
 const { createLocalSandboxAgent } = require('./local-sandbox-agent');
+const { createGitHubMcpConnector } = require('./connectors/github-mcp');
 const WEB_SEARCH = require('./web-search');
 
 const BOT_TOKEN = process.env.BOT_TOKEN || '';
@@ -29,15 +30,22 @@ const WEBHOOK_SECRET = configuredWebhookSecret
 const PORT = Number(process.env.PORT || 10000);
 
 const localSandboxAgent = createLocalSandboxAgent();
+let botChat;
+const githubConnector = createGitHubMcpConnector({
+  encryptionKey: process.env.BOT_DATA_ENCRYPTION_KEY,
+  getStore: () => botChat && botChat.store,
+  getBot: () => botChat
+});
 
-const botChat = createBotChat({
+botChat = createBotChat({
   botToken: BOT_TOKEN,
   apiBaseUrl: process.env.AI_API_BASE_URL,
   defaultModel: process.env.AI_DEFAULT_MODEL,
   encryptionKey: process.env.BOT_DATA_ENCRYPTION_KEY,
   dataDir: process.env.DATA_DIR,
   webAppUrl: WEB_APP_URL,
-  localSandboxAgent
+  localSandboxAgent,
+  githubConnector
 });
 
 const MAX_TELEGRAM_FILE_BYTES = 50 * 1024 * 1024;
@@ -1242,6 +1250,7 @@ function createServer(options = {}) {
   const webhookDependencies = options.webhookDependencies || {};
   const sandboxAgent = options.localSandboxAgent || localSandboxAgent;
   const webSearchDependencies = options.webSearchDependencies || {};
+  const githubMcp = options.githubConnector || githubConnector;
   const server = http.createServer((req, res) => {
     Promise.resolve().then(async () => {
       const url = new URL(req.url, 'http://localhost');
@@ -1256,6 +1265,12 @@ function createServer(options = {}) {
         }
       }
 
+      if (req.method === 'GET' && url.pathname === '/github/callback') {
+        if (!githubMcp || typeof githubMcp.handleOAuthCallback !== 'function') {
+          return json(res, 503, { ok: false, error: 'GitHub OAuth callback is unavailable.' });
+        }
+        return githubMcp.handleOAuthCallback(req, res);
+      }
       if (req.method === 'GET' && serveSandboxAsset(res, url.pathname)) return;
       if (url.pathname.startsWith('/api/sandbox-agent/')) {
         return handleSandboxAgentApi(req, res, url.pathname, sandboxAgent);

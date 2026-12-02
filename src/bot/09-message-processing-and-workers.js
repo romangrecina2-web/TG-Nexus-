@@ -289,6 +289,7 @@
         '/test — перевірити реальний запит до API',
         '/version — версія backend',
         '/settings — налаштування ШІ',
+        '/connectors — підключити GitHub до ШІ',
         '/pro — тарифи TG Nexus PRO',
         '/mypro — статус і строк PRO',
         '/promocode CODE — активувати промокод',
@@ -311,6 +312,7 @@
         '/test — test a real API request',
         '/version — backend version',
         '/settings — AI settings',
+        '/connectors — connect GitHub to AI',
         '/pro — TG Nexus PRO plans',
         '/mypro — PRO status and expiry',
         '/promocode CODE — redeem a promo code',
@@ -328,7 +330,7 @@
     }
     if (command && !['chat', 'add_chat', 'chat_equip', 'model', 'settings', 'provider', 'test',
       'terms', 'pro', 'mypro', 'promocode', 'paysupport', 'refund',
-      'promo_create', 'promo_disable', 'promo_list'].includes(command)) {
+      'promo_create', 'promo_disable', 'promo_list', 'connectors'].includes(command)) {
       await sendText(chatId, t('Невідома команда. Використайте /info, щоб переглянути список команд.', 'Unknown command. Use /info to view the command list.'));
       return true;
     }
@@ -512,6 +514,10 @@
         return true;
       }
       if (pendingTimeout && command) pendingTimeoutInput.delete(timeoutInputKey);
+      if (command === 'connectors') {
+        await handleGitHubConnectorCommand(message, user);
+        return true;
+      }
       if (command === 'chat') {
         await sendText(chatId, chatListText(user));
         return true;
