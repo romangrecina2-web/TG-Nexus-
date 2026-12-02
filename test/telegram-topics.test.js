@@ -29,6 +29,7 @@ test('Telegram Topics are created once, kept separate per chat and used for outb
   });
 
   try {
+    assert.equal(bot.setTelegramTopicsEnabled(true), true);
     const user = bot.store.getUser(246810);
     user.chats = [
       { id: 'chat-one', title: 'Chat 1', model: 'test/model', createdAt: 1, updatedAt: 1, messages: [] },
