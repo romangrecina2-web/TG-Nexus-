@@ -407,6 +407,7 @@ function createEncryptedStore(options = {}) {
         model: options.defaultModel || DEFAULT_MODEL,
         settings: {},
         activeChatId: null,
+        telegramTopics: { welcome: null, settings: null, chats: {} },
         chats: []
       };
     }
@@ -418,6 +419,14 @@ function createEncryptedStore(options = {}) {
     if (!['bearer', 'key', 'api-key', 'x-api-key'].includes(user.apiAuthType)) user.apiAuthType = 'bearer';
     user.modelsEndpoint = user.modelsEndpoint !== false;
     if (!user.settings || typeof user.settings !== 'object' || Array.isArray(user.settings)) user.settings = {};
+    if (!user.telegramTopics || typeof user.telegramTopics !== 'object' || Array.isArray(user.telegramTopics)) {
+      user.telegramTopics = { welcome: null, settings: null, chats: {} };
+    }
+    if (!user.telegramTopics.chats || typeof user.telegramTopics.chats !== 'object' || Array.isArray(user.telegramTopics.chats)) {
+      user.telegramTopics.chats = {};
+    }
+    if (!Number.isSafeInteger(Number(user.telegramTopics.welcome))) user.telegramTopics.welcome = null;
+    if (!Number.isSafeInteger(Number(user.telegramTopics.settings))) user.telegramTopics.settings = null;
     if (!Array.isArray(user.chats)) user.chats = [];
     if (!user.model && user.modelExplicit !== true) {
       const provider = findProviderByUrl(user.apiBaseUrl);
@@ -912,15 +921,35 @@ function createBotChat(options = {}) {
   });
   const updateContext = new AsyncLocalStorage();
 
+  function optionsForCurrentTopic(sendOptions = {}) {
+    const result = { ...sendOptions };
+    const context = updateContext.getStore();
+    const threadId = Number(context && context.messageThreadId);
+    if (Number.isSafeInteger(threadId) && threadId > 0 && result.message_thread_id == null) {
+      result.message_thread_id = threadId;
+    }
+    return result;
+  }
+
+  async function withMessageThread(messageThreadId, callback) {
+    const threadId = Number(messageThreadId);
+    if (!Number.isSafeInteger(threadId) || threadId <= 0 || typeof callback !== 'function') {
+      throw new TypeError('A valid Telegram message thread ID and callback are required.');
+    }
+    const current = updateContext.getStore() || {};
+    return updateContext.run({ ...current, messageThreadId: threadId }, callback);
+  }
+
   async function sendTelegramMessage(chatId, text, sendOptions = {}) {
     const context = updateContext.getStore();
+    const effectiveOptions = optionsForCurrentTopic(sendOptions);
     if (!context || !Number.isSafeInteger(context.updateId)) {
-      return rawSendTelegramMessage(chatId, text, sendOptions);
+      return rawSendTelegramMessage(chatId, text, effectiveOptions);
     }
-    const queued = store.appendOutbox(context.updateId, { chatId, text, options: sendOptions });
+    const queued = store.appendOutbox(context.updateId, { chatId, text, options: effectiveOptions });
     let sent;
     try {
-      sent = await rawSendTelegramMessage(chatId, text, sendOptions);
+      sent = await rawSendTelegramMessage(chatId, text, effectiveOptions);
     } catch (error) {
       // Telegram may reject malformed HTML. The formatter immediately retries as plain text;
       // discard the rejected variant so the worker does not retry invalid markup forever.
@@ -936,18 +965,19 @@ function createBotChat(options = {}) {
 
   async function sendTelegramRichMessage(chatId, richMessage, sendOptions = {}) {
     const context = updateContext.getStore();
+    const effectiveOptions = optionsForCurrentTopic(sendOptions);
     if (!context || !Number.isSafeInteger(context.updateId)) {
-      return rawSendTelegramRichMessage(chatId, richMessage, sendOptions);
+      return rawSendTelegramRichMessage(chatId, richMessage, effectiveOptions);
     }
     const queued = store.appendOutbox(context.updateId, {
       chatId,
       kind: 'rich_message',
       richMessage,
-      options: sendOptions
+      options: effectiveOptions
     });
     let sent;
     try {
-      sent = await rawSendTelegramRichMessage(chatId, richMessage, sendOptions);
+      sent = await rawSendTelegramRichMessage(chatId, richMessage, effectiveOptions);
     } catch (error) {
       error.telegramDeliveryFailure = true;
       throw error;
@@ -1062,11 +1092,13 @@ function createBotChat(options = {}) {
     });
   }
 
-  async function defaultSendTelegramDocument(chatId, document) {
+  async function defaultSendTelegramDocument(chatId, document, sendOptions = {}) {
     if (!botToken) throw new Error('Telegram bot token is not configured.');
     const bytes = Buffer.from(String(document.contentBase64 || ''), 'base64');
     const form = new FormData();
     form.set('chat_id', String(chatId));
+    const threadId = Number(sendOptions.message_thread_id);
+    if (Number.isSafeInteger(threadId) && threadId > 0) form.set('message_thread_id', String(threadId));
     if (document.caption) form.set('caption', String(document.caption).slice(0, 900));
     form.set('document', new Blob([bytes], { type: document.mimeType || 'text/plain; charset=utf-8' }), document.fileName || 'code.txt');
     const response = await fetchImpl('https://api.telegram.org/bot' + botToken + '/sendDocument', {
@@ -1118,11 +1150,12 @@ function createBotChat(options = {}) {
       contentBase64: Buffer.from(document.content || '').toString('base64')
     };
     const context = updateContext.getStore();
-    if (!context || !Number.isSafeInteger(context.updateId)) return rawSendTelegramDocument(chatId, packet);
-    const queued = store.appendOutbox(context.updateId, { chatId, kind: 'document', ...packet });
+    const effectiveOptions = optionsForCurrentTopic();
+    if (!context || !Number.isSafeInteger(context.updateId)) return rawSendTelegramDocument(chatId, packet, effectiveOptions);
+    const queued = store.appendOutbox(context.updateId, { chatId, kind: 'document', options: effectiveOptions, ...packet });
     let sent;
     try {
-      sent = await rawSendTelegramDocument(chatId, packet);
+      sent = await rawSendTelegramDocument(chatId, packet, effectiveOptions);
     } catch (error) {
       error.telegramDeliveryFailure = true;
       throw error;
@@ -2540,6 +2573,51 @@ const pendingAdminInput = new Map();
 
   function activeChat(user) {
     return user.chats.find((chat) => chat.id === user.activeChatId) || null;
+  }
+
+  function ensureTelegramTopicMap(user) {
+    if (!user.telegramTopics || typeof user.telegramTopics !== 'object' || Array.isArray(user.telegramTopics)) {
+      user.telegramTopics = { welcome: null, settings: null, chats: {} };
+    }
+    if (!user.telegramTopics.chats || typeof user.telegramTopics.chats !== 'object' || Array.isArray(user.telegramTopics.chats)) {
+      user.telegramTopics.chats = {};
+    }
+    return user.telegramTopics;
+  }
+
+  async function ensureTelegramTopic(userId, kind, title, chatId = null) {
+    if (!store.enabled) throw new Error('Encrypted storage is not configured.');
+    const id = Number(userId);
+    if (!Number.isSafeInteger(id) || id <= 0) throw new TypeError('Invalid Telegram user ID.');
+    if (!['welcome', 'settings', 'chat'].includes(kind)) throw new TypeError('Invalid Telegram topic kind.');
+    const user = store.getUser(id);
+    user.id = String(id);
+    const topics = ensureTelegramTopicMap(user);
+    const chatKey = kind === 'chat' ? String(chatId || '') : '';
+    if (kind === 'chat' && (!chatKey || !user.chats.some((chat) => chat && chat.id === chatKey))) {
+      throw new Error('The internal chat for this Telegram topic was not found.');
+    }
+    const existing = Number(kind === 'chat' ? topics.chats[chatKey] : topics[kind]);
+    if (Number.isSafeInteger(existing) && existing > 0) return existing;
+
+    const topicName = String(title || (kind === 'welcome' ? 'Welcome' : kind === 'settings' ? 'Settings' : 'Chat'))
+      .replace(/\s+/g, ' ').trim().slice(0, 128) || 'TG Nexus';
+    const created = await telegramRequest('createForumTopic', { chat_id: id, name: topicName });
+    const threadId = Number(created && created.message_thread_id);
+    if (!Number.isSafeInteger(threadId) || threadId <= 0) {
+      throw new Error('Telegram did not return a valid message_thread_id for the new topic.');
+    }
+    if (kind === 'chat') topics.chats[chatKey] = threadId;
+    else topics[kind] = threadId;
+    store.save();
+    return threadId;
+  }
+
+  function findChatByTelegramThread(user, messageThreadId) {
+    const threadId = Number(messageThreadId);
+    if (!Number.isSafeInteger(threadId) || threadId <= 0) return null;
+    const topics = ensureTelegramTopicMap(user);
+    return user.chats.find((chat) => chat && Number(topics.chats[chat.id]) === threadId) || null;
   }
 
   function chatListText(user) {
@@ -4289,8 +4367,22 @@ async function handlePromoListCommand(chatId, userId) {
 
   async function handleUserMessage(message, user, text, imageAttachment = null) {
     const t = (uk, en) => uiText(user, uk, en);
-    let chat = activeChat(user);
+    let chat = findChatByTelegramThread(user, message.message_thread_id) || activeChat(user);
     if (!chat) chat = createChat(user, nextChatTitle(user));
+    user.activeChatId = chat.id;
+
+    let chatThreadId = null;
+    try {
+      chatThreadId = await ensureTelegramTopic(message.from.id, 'chat', chat.title, chat.id);
+    } catch (error) {
+      // Keep the existing General-chat behavior if Telegram Topics are unavailable.
+    }
+    if (Number.isSafeInteger(Number(chatThreadId)) && Number(chatThreadId) > 0 &&
+        Number(message.message_thread_id) !== Number(chatThreadId)) {
+      return await withMessageThread(Number(chatThreadId), async () => {
+        await handleUserMessage({ ...message, message_thread_id: Number(chatThreadId) }, user, text, imageAttachment);
+      });
+    }
     if (!user.apiKey) {
       store.save();
       await sendText(message.chat.id, t('API-ключ не налаштовано. Додайте його командою /key [ключ постачальника].', 'API key is not configured. Add it with /key [provider key].'));
@@ -4777,8 +4869,17 @@ async function handlePromoListCommand(chatId, userId) {
       if (command === 'add_chat') {
         const title = parsed.args || nextChatTitle(user);
         const chat = createChat(user, title);
+        let topicCreated = false;
+        try {
+          await ensureTelegramTopic(message.from.id, 'chat', chat.title, chat.id);
+          topicCreated = true;
+        } catch {
+          // The internal chat remains usable in General if Telegram cannot create a topic.
+        }
         store.save();
-        await sendText(chatId, 'Создан и выбран чат «' + chat.title + '».');
+        await sendText(chatId, topicCreated
+          ? 'Создан чат «' + chat.title + '». Его история будет храниться в отдельной теме Telegram.'
+          : 'Создан чат «' + chat.title + '», но Telegram не смог создать отдельную тему. Пока используется общий чат.');
         return true;
       }
       if (command === 'chat_equip') {
@@ -4836,6 +4937,22 @@ async function handlePromoListCommand(chatId, userId) {
     if (!text && !imageAttachment) return false;
     const parsed = parseCommand(text);
     try {
+      const settingsCommands = new Set([
+        'cancel', 'info', 'version', 'key', 'chat', 'add_chat', 'chat_equip', 'provider',
+        'model', 'test', 'settings', 'connectors', 'pro', 'mypro', 'promocode', 'paysupport',
+        'refund', 'promo_create', 'promo_disable', 'promo_list'
+      ]);
+      if (parsed && settingsCommands.has(parsed.name) && store.enabled) {
+        try {
+          const user = store.getUser(message.from.id);
+          const settingsTitle = uiText(user, 'Налаштування', 'Settings');
+          const threadId = await ensureTelegramTopic(message.from.id, 'settings', settingsTitle);
+          const routedMessage = { ...message, message_thread_id: threadId };
+          return await withMessageThread(threadId, () => processMessage(routedMessage, parsed, text, imageAttachment));
+        } catch {
+          // Keep commands usable in General if topic creation is unavailable.
+        }
+      }
       return await processMessage(message, parsed, text, imageAttachment);
     } catch (error) {
       if (error && error.telegramDeliveryFailure) throw error;
@@ -4854,7 +4971,7 @@ async function handlePromoListCommand(chatId, userId) {
           mimeType: entry.mimeType,
           caption: entry.caption,
           contentBase64: entry.contentBase64
-        });
+        }, entry.options || {});
       } else if (entry.kind === 'rich_message') {
         await rawSendTelegramRichMessage(entry.chatId, entry.richMessage, entry.options || {});
       } else {
@@ -4887,7 +5004,15 @@ async function handlePromoListCommand(chatId, userId) {
       if (outbox.exists) {
         await flushPendingOutbox(job.updateId);
       } else {
-        await updateContext.run({ updateId: job.updateId }, () => workerHandler(job.update));
+        const sourceMessage = job.update && (job.update.message ||
+          (job.update.callback_query && job.update.callback_query.message));
+        const messageThreadId = Number(sourceMessage && sourceMessage.message_thread_id);
+        const context = {
+          updateId: job.updateId,
+          ...(Number.isSafeInteger(messageThreadId) && messageThreadId > 0
+            ? { messageThreadId } : {})
+        };
+        await updateContext.run(context, () => workerHandler(job.update));
         await flushPendingOutbox(job.updateId);
       }
       store.completeUpdate(job.updateId);
@@ -6199,6 +6324,8 @@ async function handleModelCatalogCallback(query, user, data) {
     getWorkerStats,
     sendMessage,
     sendRichMessage,
+    withMessageThread,
+    ensureTelegramTopic,
     store,
     apiBaseUrl
   };
