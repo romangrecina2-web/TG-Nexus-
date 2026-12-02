@@ -37,8 +37,22 @@
 
   async function handleUserMessage(message, user, text, imageAttachment = null) {
     const t = (uk, en) => uiText(user, uk, en);
-    let chat = activeChat(user);
+    let chat = findChatByTelegramThread(user, message.message_thread_id) || activeChat(user);
     if (!chat) chat = createChat(user, nextChatTitle(user));
+    user.activeChatId = chat.id;
+
+    let chatThreadId = null;
+    try {
+      chatThreadId = await ensureTelegramTopic(message.from.id, 'chat', chat.title, chat.id);
+    } catch (error) {
+      // Keep the existing General-chat behavior if Telegram Topics are unavailable.
+    }
+    if (Number.isSafeInteger(Number(chatThreadId)) && Number(chatThreadId) > 0 &&
+        Number(message.message_thread_id) !== Number(chatThreadId)) {
+      return await withMessageThread(Number(chatThreadId), async () => {
+        await handleUserMessage({ ...message, message_thread_id: Number(chatThreadId) }, user, text, imageAttachment);
+      });
+    }
     if (!user.apiKey) {
       store.save();
       await sendText(message.chat.id, t('API-ключ не налаштовано. Додайте його командою /key [ключ постачальника].', 'API key is not configured. Add it with /key [provider key].'));
@@ -525,8 +539,17 @@
       if (command === 'add_chat') {
         const title = parsed.args || nextChatTitle(user);
         const chat = createChat(user, title);
+        let topicCreated = false;
+        try {
+          await ensureTelegramTopic(message.from.id, 'chat', chat.title, chat.id);
+          topicCreated = true;
+        } catch {
+          // The internal chat remains usable in General if Telegram cannot create a topic.
+        }
         store.save();
-        await sendText(chatId, 'Создан и выбран чат «' + chat.title + '».');
+        await sendText(chatId, topicCreated
+          ? 'Создан чат «' + chat.title + '». Его история будет храниться в отдельной теме Telegram.'
+          : 'Создан чат «' + chat.title + '», но Telegram не смог создать отдельную тему. Пока используется общий чат.');
         return true;
       }
       if (command === 'chat_equip') {
@@ -584,6 +607,22 @@
     if (!text && !imageAttachment) return false;
     const parsed = parseCommand(text);
     try {
+      const settingsCommands = new Set([
+        'cancel', 'info', 'version', 'key', 'chat', 'add_chat', 'chat_equip', 'provider',
+        'model', 'test', 'settings', 'connectors', 'pro', 'mypro', 'promocode', 'paysupport',
+        'refund', 'promo_create', 'promo_disable', 'promo_list'
+      ]);
+      if (parsed && settingsCommands.has(parsed.name) && store.enabled) {
+        try {
+          const user = store.getUser(message.from.id);
+          const settingsTitle = uiText(user, 'Налаштування', 'Settings');
+          const threadId = await ensureTelegramTopic(message.from.id, 'settings', settingsTitle);
+          const routedMessage = { ...message, message_thread_id: threadId };
+          return await withMessageThread(threadId, () => processMessage(routedMessage, parsed, text, imageAttachment));
+        } catch {
+          // Keep commands usable in General if topic creation is unavailable.
+        }
+      }
       return await processMessage(message, parsed, text, imageAttachment);
     } catch (error) {
       if (error && error.telegramDeliveryFailure) throw error;
@@ -602,7 +641,7 @@
           mimeType: entry.mimeType,
           caption: entry.caption,
           contentBase64: entry.contentBase64
-        });
+        }, entry.options || {});
       } else if (entry.kind === 'rich_message') {
         await rawSendTelegramRichMessage(entry.chatId, entry.richMessage, entry.options || {});
       } else {
@@ -635,7 +674,15 @@
       if (outbox.exists) {
         await flushPendingOutbox(job.updateId);
       } else {
-        await updateContext.run({ updateId: job.updateId }, () => workerHandler(job.update));
+        const sourceMessage = job.update && (job.update.message ||
+          (job.update.callback_query && job.update.callback_query.message));
+        const messageThreadId = Number(sourceMessage && sourceMessage.message_thread_id);
+        const context = {
+          updateId: job.updateId,
+          ...(Number.isSafeInteger(messageThreadId) && messageThreadId > 0
+            ? { messageThreadId } : {})
+        };
+        await updateContext.run(context, () => workerHandler(job.update));
         await flushPendingOutbox(job.updateId);
       }
       store.completeUpdate(job.updateId);
