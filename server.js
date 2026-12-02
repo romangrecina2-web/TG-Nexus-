@@ -55,6 +55,7 @@ const MAX_INIT_DATA_AGE_SECONDS = 60 * 60;
 
 const webhookDiagnostics = {
   configured: false,
+  topicsEnabled: false,
   pendingUpdates: null,
   lastTelegramErrorAt: null,
   updatesReceived: 0,
@@ -387,12 +388,28 @@ function localizedDocumentUrl(fileName, language) {
 
 async function sendRichOrText(targetBot, chatId, richMessage, text, options = {}) {
   if (targetBot && typeof targetBot.sendRichMessage === 'function') {
-    await targetBot.sendRichMessage(chatId, richMessage);
+    await targetBot.sendRichMessage(chatId, richMessage, options);
     return;
   }
   if (targetBot && typeof targetBot.sendMessage === 'function') {
     await targetBot.sendMessage(chatId, text, options);
   }
+}
+
+async function withUserTelegramTopic(targetBot, userId, topicKey, topicTitle, callback) {
+  if (targetBot && typeof targetBot.ensureTelegramTopic === 'function' &&
+      typeof targetBot.withMessageThread === 'function') {
+    try {
+      const threadId = await targetBot.ensureTelegramTopic(userId, topicKey, topicTitle);
+      return await targetBot.withMessageThread(threadId, callback);
+    } catch (error) {
+      console.warn('Telegram topic routing is unavailable; using the General chat.', {
+        topic: topicKey,
+        telegramErrorCode: Number(error && error.telegramErrorCode) || null
+      });
+    }
+  }
+  return callback();
 }
 
 async function answerTelegramCallback(query, text, targetBot) {
@@ -590,15 +607,29 @@ async function handleStart(message, targetBot = botChat) {
 
   const user = getUserRecord(targetBot, message.from.id);
   const language = user && (user.language === 'en' || user.language === 'uk') ? user.language : null;
-  if (!language) {
-    await sendLanguagePicker(message.chat.id, targetBot);
+  const welcomeTitle = language === 'uk' ? 'Вітання' : language === 'en' ? 'Welcome' : 'Приветствие';
+  const settingsTitle = language === 'uk' ? 'Налаштування' : language === 'en' ? 'Settings' : 'Настройки';
+  let welcomeThreadId = null;
+  if (targetBot && typeof targetBot.ensureTelegramTopic === 'function') {
+    try { welcomeThreadId = await targetBot.ensureTelegramTopic(message.from.id, 'welcome', welcomeTitle); } catch {}
+    try { await targetBot.ensureTelegramTopic(message.from.id, 'settings', settingsTitle); } catch {}
+  }
+  const sendStartContent = async () => {
+    if (!language) {
+      await sendLanguagePicker(message.chat.id, targetBot);
+      return;
+    }
+    if (user && user.termsAcceptedVersion === TERMS_VERSION) {
+      await sendWelcome(message, targetBot, language);
+      return;
+    }
+    await sendTermsPrompt(message, targetBot, language);
+  };
+  if (welcomeThreadId && targetBot && typeof targetBot.withMessageThread === 'function') {
+    await targetBot.withMessageThread(welcomeThreadId, sendStartContent);
     return;
   }
-  if (user && user.termsAcceptedVersion === TERMS_VERSION) {
-    await sendWelcome(message, targetBot, language);
-    return;
-  }
-  await sendTermsPrompt(message, targetBot, language);
+  await sendStartContent();
 }
 
 async function handleLanguageCallback(query, targetBot) {
@@ -757,7 +788,10 @@ async function processTelegramUpdate(update, targetBot = botChat) {
   }
   if (/^\/language(?:@\w+)?(?:\s|$)/i.test(text) &&
       message.chat && message.chat.type === 'private' && message.from) {
-    await sendLanguagePicker(message.chat.id, targetBot, getUserLanguage(targetBot, message.from.id));
+    const language = getUserLanguage(targetBot, message.from.id);
+    const title = language === 'uk' ? 'Вітання' : language === 'en' ? 'Welcome' : 'Приветствие';
+    await withUserTelegramTopic(targetBot, message.from.id, 'welcome', title, () =>
+      sendLanguagePicker(message.chat.id, targetBot, language));
     return;
   }
   if (message.chat && message.chat.type === 'private' && message.from &&
@@ -774,9 +808,11 @@ async function processTelegramUpdate(update, targetBot = botChat) {
   if (/^\/help(?:@\w+)?(?:\s|$)/i.test(text) &&
       message.chat && message.chat.type === 'private') {
     const language = getUserLanguage(targetBot, message.from && message.from.id);
-    await targetBot.sendMessage(message.chat.id, language === 'uk'
-      ? 'Відкрийте TG Nexus через мінізастосунок. Для допомоги зверніться до офіційного каналу Nexus.'
-      : 'Use the Mini App to open TG Nexus. For help, contact the Nexus Telegram Channel.');
+    const title = language === 'uk' ? 'Вітання' : language === 'en' ? 'Welcome' : 'Приветствие';
+    await withUserTelegramTopic(targetBot, message.from.id, 'welcome', title, () =>
+      targetBot.sendMessage(message.chat.id, language === 'uk'
+        ? 'Відкрийте TG Nexus через мінізастосунок. Для допомоги зверніться до офіційного каналу Nexus.'
+        : 'Use the Mini App to open TG Nexus. For help, contact the Nexus Telegram Channel.'));
     return;
   }
   await targetBot.handleMessage(message);
@@ -1065,6 +1101,19 @@ async function configureWebhook() {
 
   const webhookUrl = new URL('/telegram/webhook', parsedBase).toString();
   try {
+    try {
+      await telegramApi('setMySettings', {
+        has_topics_enabled: true,
+        allows_users_to_create_topics: false,
+        has_topic_sidebar: true
+      });
+      webhookDiagnostics.topicsEnabled = true;
+    } catch (error) {
+      webhookDiagnostics.topicsEnabled = false;
+      console.error('Telegram private-chat Topics could not be enabled.', {
+        telegramErrorCode: Number(error && error.telegramErrorCode) || null
+      });
+    }
     await telegramApi('setWebhook', {
       url: webhookUrl,
       secret_token: WEBHOOK_SECRET,
