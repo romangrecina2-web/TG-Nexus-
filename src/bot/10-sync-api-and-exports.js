@@ -169,6 +169,7 @@
     sendRichMessage,
     withMessageThread,
     ensureTelegramTopic,
+    setTelegramTopicsEnabled,
     store,
     apiBaseUrl
   };
