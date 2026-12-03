@@ -22,7 +22,7 @@ At backend startup, `server.js` calls the Bot API method `setMySettings` with th
 }
 ```
 
-Topics are created through `createForumTopic`. The bot manages the topics; users cannot create or delete them through Telegram's topic controls.
+Topics are created through `createForumTopic`. Concurrent workers requesting the same topic share one in-flight creation and persist a single `message_thread_id`, preventing duplicate topics. The bot manages the topics; users cannot create or delete them through Telegram's topic controls.
 
 ## Storage and routing
 
