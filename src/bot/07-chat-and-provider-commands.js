@@ -47,6 +47,8 @@
     return user.telegramTopics;
   }
 
+  const pendingTelegramTopicCreations = new Map();
+
   async function ensureTelegramTopic(userId, kind, title, chatId = null) {
     if (!telegramTopicsEnabled) return null;
     if (!store.enabled) throw new Error('Encrypted storage is not configured.');
@@ -60,20 +62,47 @@
     if (kind === 'chat' && (!chatKey || !user.chats.some((chat) => chat && chat.id === chatKey))) {
       throw new Error('The internal chat for this Telegram topic was not found.');
     }
+
+    const topicKey = JSON.stringify([id, kind, chatKey]);
     const existing = Number(kind === 'chat' ? topics.chats[chatKey] : topics[kind]);
     if (Number.isSafeInteger(existing) && existing > 0) return existing;
 
-    const topicName = String(title || (kind === 'welcome' ? 'Welcome' : kind === 'settings' ? 'Settings' : 'Chat'))
-      .replace(/\s+/g, ' ').trim().slice(0, 128) || 'TG Nexus';
-    const created = await telegramRequest('createForumTopic', { chat_id: id, name: topicName });
-    const threadId = Number(created && created.message_thread_id);
-    if (!Number.isSafeInteger(threadId) || threadId <= 0) {
-      throw new Error('Telegram did not return a valid message_thread_id for the new topic.');
+    const pending = pendingTelegramTopicCreations.get(topicKey);
+    if (pending) return pending;
+
+    const creation = (async () => {
+      // Re-read the encrypted store after entering the single-flight gate.
+      const currentUser = store.getUser(id);
+      currentUser.id = String(id);
+      const currentTopics = ensureTelegramTopicMap(currentUser);
+      if (kind === 'chat' && !currentUser.chats.some((chat) => chat && chat.id === chatKey)) {
+        throw new Error('The internal chat for this Telegram topic was not found.');
+      }
+
+      const currentExisting = Number(kind === 'chat' ? currentTopics.chats[chatKey] : currentTopics[kind]);
+      if (Number.isSafeInteger(currentExisting) && currentExisting > 0) return currentExisting;
+
+      const topicName = String(title || (kind === 'welcome' ? 'Welcome' : kind === 'settings' ? 'Settings' : 'Chat'))
+        .replace(/\s+/g, ' ').trim().slice(0, 128) || 'TG Nexus';
+      const created = await telegramRequest('createForumTopic', { chat_id: id, name: topicName });
+      const threadId = Number(created && created.message_thread_id);
+      if (!Number.isSafeInteger(threadId) || threadId <= 0) {
+        throw new Error('Telegram did not return a valid message_thread_id for the new topic.');
+      }
+      if (kind === 'chat') currentTopics.chats[chatKey] = threadId;
+      else currentTopics[kind] = threadId;
+      store.save();
+      return threadId;
+    })();
+
+    pendingTelegramTopicCreations.set(topicKey, creation);
+    try {
+      return await creation;
+    } finally {
+      if (pendingTelegramTopicCreations.get(topicKey) === creation) {
+        pendingTelegramTopicCreations.delete(topicKey);
+      }
     }
-    if (kind === 'chat') topics.chats[chatKey] = threadId;
-    else topics[kind] = threadId;
-    store.save();
-    return threadId;
   }
 
   function findChatByTelegramThread(user, messageThreadId) {
