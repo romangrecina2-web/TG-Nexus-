@@ -39,10 +39,19 @@ test('Telegram Topics are created once, kept separate per chat and used for outb
     ];
     bot.store.save();
 
-    const welcomeThread = await bot.ensureTelegramTopic(246810, 'welcome', 'Welcome');
-    assert.equal(await bot.ensureTelegramTopic(246810, 'welcome', 'Welcome'), welcomeThread);
+    const [welcomeThread, duplicateWelcomeThread] = await Promise.all([
+      bot.ensureTelegramTopic(246810, 'welcome', 'Welcome'),
+      bot.ensureTelegramTopic(246810, 'welcome', 'Welcome')
+    ]);
+    assert.equal(duplicateWelcomeThread, welcomeThread,
+      'parallel requests for the same topic must share one creation');
 
-    const firstChatThread = await bot.ensureTelegramTopic(246810, 'chat', 'Chat 1', 'chat-one');
+    const [firstChatThread, duplicateFirstChatThread] = await Promise.all([
+      bot.ensureTelegramTopic(246810, 'chat', 'Chat 1', 'chat-one'),
+      bot.ensureTelegramTopic(246810, 'chat', 'Chat 1', 'chat-one')
+    ]);
+    assert.equal(duplicateFirstChatThread, firstChatThread,
+      'parallel requests for one internal chat must share one creation');
     const secondChatThread = await bot.ensureTelegramTopic(246810, 'chat', 'Chat 2', 'chat-two');
     assert.notEqual(firstChatThread, secondChatThread);
 
