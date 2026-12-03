@@ -1,0 +1,12 @@
+TG Nexus snapshot: before streaming answers
+Created: 2026-12-03
+Source branch: main
+Source commit: 7ed53deb40f23abc279bbf4146d4af5463a6fb2c
+Backup branch: B2-release (existing branch; no branch was created)
+Purpose: restore point before implementing incremental Telegram answer streaming.
+Files:
+- bot-chat.js (source blob 2307089d2fe2052ac55c91768af422d5aedb2fb8)
+- src/bot/04-telegram-transport.js (source blob 8748ff4cd9f281104fc07c1706fdb701a9361a0e)
+- src/bot/08-provider-requests.js (source blob 8e57d80519908337dfd5d3f5b336411540565354)
+- src/bot/09-message-processing-and-workers.js (source blob 7262c10388f9cd0e62d292407452255937632bd3)
+- test/bot-chat.test.js (source blob ce71130e985d42498c0413f4a6338ce1be76f245)
