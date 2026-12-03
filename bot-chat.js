@@ -1233,6 +1233,9 @@ function createBotChat(options = {}) {
     let stopped = false;
     let editing = false;
     let editInFlight = Promise.resolve();
+    let streamedText = '';
+    let lastRenderedText = '';
+    const previewLimit = 3_800;
 
     const elapsedSeconds = () => Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
     const editStatus = async (text, replyMarkup) => {
@@ -1244,18 +1247,37 @@ function createBotChat(options = {}) {
         return false;
       }
     };
+    const buildLiveText = () => {
+      const seconds = elapsedSeconds();
+      if (!streamedText) return 'Генерируем ответ... (' + seconds + ' сек.)';
+      const preview = streamedText.slice(0, previewLimit);
+      const continuation = streamedText.length > previewLimit
+        ? '\n\n…Продолжаю генерацию…'
+        : '';
+      return preview + continuation + '\n\n⏳ ' + seconds + ' сек.';
+    };
 
     const timer = setInterval(() => {
       if (stopped || editing || !messageId) return;
+      const liveText = buildLiveText();
+      if (liveText === lastRenderedText) return;
       editing = true;
-      const seconds = elapsedSeconds();
-      editInFlight = editStatus('Генерируем ответ... (' + seconds + ' сек.)')
+      editInFlight = editStatus(liveText)
+        .then((ok) => { if (ok) lastRenderedText = liveText; })
         .finally(() => { editing = false; });
     }, 1_000);
     if (typeof timer.unref === 'function') timer.unref();
 
     return {
       elapsedSeconds,
+      update(delta, reset = false) {
+        if (reset) {
+          streamedText = '';
+          return;
+        }
+        const text = String(delta == null ? '' : delta);
+        if (text) streamedText = (streamedText + text).slice(0, MAX_MESSAGE_LENGTH);
+      },
       async finish(finalText) {
         stopped = true;
         clearInterval(timer);
@@ -3085,7 +3107,139 @@ const pendingAdminInput = new Map();
     return options.localSandboxAgent.execute(userId, code, { timeoutMs });
   }
 
-  async function requestAssistant(user, chat) {
+  async function readProviderStream(response, profile, requestProtocol, onDelta) {
+    const normalizedResponse = PROVIDER_ADAPTERS.normalizeStream(response, profile, requestProtocol);
+    const reader = normalizedResponse && normalizedResponse.body &&
+      typeof normalizedResponse.body.getReader === 'function'
+      ? normalizedResponse.body.getReader()
+      : null;
+    if (!reader) throw new Error('Provider did not return a readable response stream.');
+
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let content = '';
+    let finishReason = null;
+    let stopped = false;
+    const toolCalls = new Map();
+
+    function appendText(value) {
+      const available = Math.max(0, MAX_MESSAGE_LENGTH - content.length);
+      if (!available) return;
+      const text = String(value || '').slice(0, available);
+      if (!text) return;
+      content += text;
+      if (typeof onDelta === 'function') {
+        try { onDelta(text, false); } catch {}
+      }
+    }
+
+    function consumeEvent(eventText) {
+      const dataLines = eventText.split(/\r?\n/)
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).replace(/^ /, ''));
+      if (!dataLines.length) return;
+      const raw = dataLines.join('\n').trim();
+      if (!raw) return;
+      if (raw === '[DONE]') {
+        stopped = true;
+        return;
+      }
+
+      let payload;
+      try { payload = JSON.parse(raw); } catch { return; }
+      if (payload && payload.error) {
+        const detail = payload.error.message || payload.message || 'Provider stream failed.';
+        throw new Error(sanitizeProviderError(detail));
+      }
+
+      const choice = payload && Array.isArray(payload.choices) && payload.choices[0];
+      if (!choice) return;
+      const delta = choice.delta && typeof choice.delta === 'object' ? choice.delta : {};
+
+      if (typeof delta.content === 'string') {
+        appendText(delta.content);
+      } else if (Array.isArray(delta.content)) {
+        for (const part of delta.content) {
+          if (part && typeof part.text === 'string') appendText(part.text);
+          else if (part && typeof part.content === 'string') appendText(part.content);
+        }
+      }
+
+      const deltas = Array.isArray(delta.tool_calls) ? delta.tool_calls : [];
+      for (const call of deltas) {
+        if (!call || typeof call !== 'object') continue;
+        const index = Number.isInteger(Number(call.index)) ? Number(call.index) : toolCalls.size;
+        let entry = toolCalls.get(index);
+        if (!entry) {
+          entry = {
+            index,
+            id: '',
+            type: 'function',
+            function: { name: '', arguments: '' }
+          };
+          toolCalls.set(index, entry);
+        }
+        if (typeof call.id === 'string' && call.id) entry.id = call.id;
+        if (call.type) entry.type = String(call.type);
+        const fn = call.function && typeof call.function === 'object' ? call.function : {};
+        if (typeof fn.name === 'string' && fn.name) entry.function.name = fn.name;
+        if (typeof fn.arguments === 'string') {
+          entry.function.arguments = (entry.function.arguments + fn.arguments).slice(0, 50_000);
+        }
+      }
+
+      if (choice.finish_reason) finishReason = String(choice.finish_reason);
+    }
+
+    try {
+      while (!stopped) {
+        const item = await reader.read();
+        if (item.done) {
+          buffer += decoder.decode();
+          break;
+        }
+        buffer += decoder.decode(item.value, { stream: true });
+        const events = buffer.split(/\r?\n\r?\n/);
+        buffer = events.pop() || '';
+        for (const eventText of events) {
+          consumeEvent(eventText);
+          if (stopped) break;
+        }
+      }
+      if (!stopped && buffer.trim()) consumeEvent(buffer);
+    } finally {
+      try { reader.releaseLock(); } catch {}
+    }
+
+    const completedToolCalls = [...toolCalls.values()]
+      .sort((a, b) => a.index - b.index)
+      .map((call) => ({
+        id: call.id || 'stream_tool_' + call.index,
+        type: call.type || 'function',
+        function: {
+          name: call.function.name,
+          arguments: call.function.arguments || '{}'
+        }
+      }));
+
+    if (completedToolCalls.length && typeof onDelta === 'function') {
+      try { onDelta('', true); } catch {}
+    }
+
+    return {
+      choices: [{
+        index: 0,
+        message: {
+          role: 'assistant',
+          content: content || null,
+          ...(completedToolCalls.length ? { tool_calls: completedToolCalls } : {})
+        },
+        finish_reason: finishReason || (completedToolCalls.length ? 'tool_calls' : 'stop')
+      }]
+    };
+  }
+
+  async function requestAssistant(user, chat, streamOptions = {}) {
     const providerBase = normalizeApiBase(user.apiBaseUrl || apiBaseUrl);
     if (!providerBase) throw new Error('Provider endpoint is not configured.');
     const profile = providerProfile(user, providerBase);
@@ -3236,7 +3390,7 @@ const pendingAdminInput = new Map();
         reasoningEffort: userSettings.reasoning,
         tools,
         maxToolCalls: tools.length ? 5 : 0,
-        stream: false
+        stream: typeof streamOptions.onDelta === 'function'
       }, false);
       const response = await fetchImpl(request.url, {
         method: 'POST',
@@ -3244,22 +3398,40 @@ const pendingAdminInput = new Map();
         body: JSON.stringify(request.body),
         signal: AbortSignal.timeout(currentRequestTimeout(user) * 1000)
       });
-      const payload = await response.json().catch(() => ({}));
-      const providerFailure = !response.ok || extractProviderError(payload)
-        ? providerErrorFromResponse(response.status, payload, response.headers)
-        : null;
-      if (providerFailure) {
-        if (providerFailure.cooldownSeconds > 0) {
-          rememberProviderCooldown(user, providerBase, model, providerFailure.cooldownSeconds);
+      const responseContentType = String(
+        response.headers && typeof response.headers.get === 'function'
+          ? response.headers.get('content-type') || ''
+          : ''
+      ).toLowerCase();
+      const canReadEventStream = response.ok &&
+        typeof streamOptions.onDelta === 'function' &&
+        response.body && typeof response.body.getReader === 'function' &&
+        responseContentType.includes('text/event-stream');
+      let normalizedPayload;
+      if (canReadEventStream) {
+        normalizedPayload = await readProviderStream(
+          response,
+          profile,
+          request.protocol,
+          streamOptions.onDelta
+        );
+      } else {
+        const payload = await response.json().catch(() => ({}));
+        const providerFailure = !response.ok || extractProviderError(payload)
+          ? providerErrorFromResponse(response.status, payload, response.headers)
+          : null;
+        if (providerFailure) {
+          if (providerFailure.cooldownSeconds > 0) {
+            rememberProviderCooldown(user, providerBase, model, providerFailure.cooldownSeconds);
+          }
+          const error = new Error(providerFailure.message);
+          error.status = providerFailure.status;
+          error.retryAfterSeconds = providerFailure.retryAfterSeconds;
+          error.limitSource = providerFailure.metadata && providerFailure.metadata.limit_source || '';
+          throw error;
         }
-        const error = new Error(providerFailure.message);
-        error.status = providerFailure.status;
-        error.retryAfterSeconds = providerFailure.retryAfterSeconds;
-        error.limitSource = providerFailure.metadata && providerFailure.metadata.limit_source || '';
-        throw error;
+        normalizedPayload = PROVIDER_ADAPTERS.normalizePayload(profile, payload, request.protocol);
       }
-
-      const normalizedPayload = PROVIDER_ADAPTERS.normalizePayload(profile, payload, request.protocol);
       const assistantMessage = normalizedPayload && normalizedPayload.choices &&
         normalizedPayload.choices[0] && normalizedPayload.choices[0].message || {};
       const toolCalls = Array.isArray(assistantMessage.tool_calls) ? assistantMessage.tool_calls : [];
@@ -4446,7 +4618,11 @@ async function handlePromoListCommand(chatId, userId) {
     const indicator = await startGenerationIndicator(message.chat.id);
     let answer;
     try {
-      answer = await requestAssistant(user, chat);
+      answer = await requestAssistant(user, chat, {
+        onDelta: isCodeArtifactRequest(text)
+          ? null
+          : (delta, reset) => indicator.update(delta, reset)
+      });
     } catch (error) {
       const reason = sanitizeProviderError(error && error.message || t('Невідома помилка постачальника.', 'Unknown provider error.'));
       const elapsed = indicator.elapsedSeconds();
@@ -4456,14 +4632,19 @@ async function handlePromoListCommand(chatId, userId) {
       return;
     }
 
-    await indicator.finish();
     chat.messages.push({ id: crypto.randomUUID(), createdAt: Date.now(), role: 'assistant', content: answer });
     chat.updatedAt = Date.now();
     if (chat.messages.length > MAX_MESSAGES_PER_CHAT) {
       chat.messages.splice(0, chat.messages.length - MAX_MESSAGES_PER_CHAT);
     }
     store.save();
-    await sendAssistantResponse(message.chat.id, answer, text, userMessage.id);
+
+    if (!isCodeArtifactRequest(text) && answer.length <= 3_900) {
+      await indicator.finishRich(buildAssistantRichMessage(answer, userMessage.id));
+    } else {
+      await indicator.finish();
+      await sendAssistantResponse(message.chat.id, answer, text, userMessage.id);
+    }
   }
 
   async function handleRegenerateCallback(query, user, data) {
@@ -4519,7 +4700,11 @@ async function handlePromoListCommand(chatId, userId) {
           ...targetChat,
           messages: targetChat.messages.slice(0, promptIndex + 1)
         };
-        answer = await requestAssistant(user, requestChat);
+        answer = await requestAssistant(user, requestChat, {
+          onDelta: isCodeArtifactRequest(promptMessage.content)
+            ? null
+            : (delta, reset) => indicator.update(delta, reset)
+        });
       } catch (error) {
         const reason = sanitizeProviderError(error && error.message || 'Неизвестная ошибка провайдера.');
         const elapsed = indicator.elapsedSeconds();

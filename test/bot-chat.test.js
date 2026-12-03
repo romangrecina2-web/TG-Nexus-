@@ -132,6 +132,7 @@ function makeBot(options = {}) {
     answerCallbackQuery: async (callbackQueryId, text) => { callbackAnswers.push({ callbackQueryId, text }); },
     editTelegramMessage: async (chatId, messageId, text, replyMarkup) => {
       editedMessages.push({ chatId, messageId, text, replyMarkup });
+      events.push({ type: 'edit', text });
     },
     editTelegramRichMessage: async (chatId, messageId, richMessage, replyMarkup) => {
       editedRichMessages.push({ chatId, messageId, richMessage, replyMarkup });
@@ -2689,4 +2690,54 @@ test('PRO trial and administrators keep all features', async () => {
   const adminState = ctx.bot.getSyncState(654988);
   assert.equal(adminState.plan.tier, 'pro');
   assert.equal(adminState.plan.admin, true);
+});
+
+test('AI answers stream into the existing Telegram message before generation finishes', async () => {
+  const frames = [
+    'data: {"choices":[{"index":0,"delta":{"content":"Частичный"}}]}\n\n',
+    'data: {"choices":[{"index":0,"delta":{"content":" ответ"}}]}\n\n',
+    'data: [DONE]\n\n'
+  ];
+  let frameIndex = 0;
+  const ctx = makeBot({
+    fetchImpl: async (url, request) => {
+      assert.equal(String(url), 'https://provider.example/v1/chat/completions');
+      const body = JSON.parse(request.body);
+      assert.equal(body.stream, true, 'normal chat requests must ask the provider for streaming output');
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: (name) => name.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+        body: new ReadableStream({
+          async pull(controller) {
+            if (frameIndex >= frames.length) {
+              controller.close();
+              return;
+            }
+            if (frameIndex > 0) await new Promise((resolve) => setTimeout(resolve, 1_100));
+            controller.enqueue(new TextEncoder().encode(frames[frameIndex++]));
+          }
+        })
+      };
+    }
+  });
+  const userId = 780020;
+  const user = ctx.bot.store.getUser(userId);
+  user.apiKey = 'valid-test-key';
+  user.model = 'test/model-a';
+  user.modelExplicit = true;
+  ctx.bot.store.save();
+
+  await ctx.bot.handleMessage(message('Проверь постепенную выдачу ответа', userId, 10020));
+
+  const liveEdits = ctx.events.filter((event) => event.type === 'edit').map((event) => event.text);
+  assert.ok(liveEdits.some((text) => text.includes('Частичный') && !text.includes('ответ')),
+    'the first part of the answer must appear before the second part arrives');
+  assert.ok(liveEdits.some((text) => text.includes('Частичный ответ')),
+    'the live message must be updated as more text arrives');
+
+  const finalRichMessage = ctx.editedRichMessages.at(-1);
+  assert.ok(finalRichMessage);
+  assert.ok(finalRichMessage.richMessage.markdown.includes('Частичный ответ'));
+  assert.match(finalRichMessage.richMessage.markdown, /data="regen:[0-9a-f-]{36}"/i);
 });

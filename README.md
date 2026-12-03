@@ -55,7 +55,7 @@ GitHub-коннектор управляется через Telegram. Mini App �
 
 В Telegram-каталоге доступны профили OpenAI, OpenRouter, Anthropic Claude, Google Gemini, xAI Grok, Mistral AI, DeepSeek, Alibaba Qwen / DashScope, Groq, Cerebras, Together AI, Fireworks AI, DeepInfra, SiliconFlow, NVIDIA NIM, Perplexity, Hugging Face Inference, Novita AI, SambaNova, Hyperbolic, Upstage Solar, Z.ai GLM, Moonshot AI / Kimi, MiniMax, AI21 Labs, Cohere Compatibility API, Vercel AI Gateway, Clarifai, Nebius AI Studio и Tencent Hunyuan.
 
-Провайдер выбирается через /provider или панель /settings. Для него задаются endpoint, тип авторизации и API-ключ. Большинство профилей используют OpenAI-совместимый Chat Completions API; Anthropic использует Messages API. Если каталог моделей недоступен, ID модели можно указать вручную. Наличие профиля не создаёт аккаунт и не выдаёт API-ключ.
+Провайдер выбирается через /provider или панель /settings. Для него задаются endpoint, тип авторизации и API-ключ. Большинство профилей используют OpenAI-совместимый Chat Completions API; Anthropic использует Messages API. Обычные ответы ИИ теперь передаются в Telegram потоково: одно сообщение постепенно заполняется текстом, а после завершения сохраняет кнопку перегенерации. Поддержка потоковых ответов нормализует OpenAI Chat Completions, OpenAI Responses и Anthropic Messages; вызовы инструментов собираются целиком до их выполнения. Если каталог моделей недоступен, ID модели можно указать вручную. Наличие профиля не создаёт аккаунт и не выдаёт API-ключ.
 
 ## Настройки и веб-поиск
 

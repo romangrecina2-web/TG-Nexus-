@@ -80,7 +80,11 @@
     const indicator = await startGenerationIndicator(message.chat.id);
     let answer;
     try {
-      answer = await requestAssistant(user, chat);
+      answer = await requestAssistant(user, chat, {
+        onDelta: isCodeArtifactRequest(text)
+          ? null
+          : (delta, reset) => indicator.update(delta, reset)
+      });
     } catch (error) {
       const reason = sanitizeProviderError(error && error.message || t('Невідома помилка постачальника.', 'Unknown provider error.'));
       const elapsed = indicator.elapsedSeconds();
@@ -90,14 +94,19 @@
       return;
     }
 
-    await indicator.finish();
     chat.messages.push({ id: crypto.randomUUID(), createdAt: Date.now(), role: 'assistant', content: answer });
     chat.updatedAt = Date.now();
     if (chat.messages.length > MAX_MESSAGES_PER_CHAT) {
       chat.messages.splice(0, chat.messages.length - MAX_MESSAGES_PER_CHAT);
     }
     store.save();
-    await sendAssistantResponse(message.chat.id, answer, text, userMessage.id);
+
+    if (!isCodeArtifactRequest(text) && answer.length <= 3_900) {
+      await indicator.finishRich(buildAssistantRichMessage(answer, userMessage.id));
+    } else {
+      await indicator.finish();
+      await sendAssistantResponse(message.chat.id, answer, text, userMessage.id);
+    }
   }
 
   async function handleRegenerateCallback(query, user, data) {
@@ -153,7 +162,11 @@
           ...targetChat,
           messages: targetChat.messages.slice(0, promptIndex + 1)
         };
-        answer = await requestAssistant(user, requestChat);
+        answer = await requestAssistant(user, requestChat, {
+          onDelta: isCodeArtifactRequest(promptMessage.content)
+            ? null
+            : (delta, reset) => indicator.update(delta, reset)
+        });
       } catch (error) {
         const reason = sanitizeProviderError(error && error.message || 'Неизвестная ошибка провайдера.');
         const elapsed = indicator.elapsedSeconds();

@@ -333,6 +333,9 @@ function createBotChat(options = {}) {
     let stopped = false;
     let editing = false;
     let editInFlight = Promise.resolve();
+    let streamedText = '';
+    let lastRenderedText = '';
+    const previewLimit = 3_800;
 
     const elapsedSeconds = () => Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
     const editStatus = async (text, replyMarkup) => {
@@ -344,18 +347,37 @@ function createBotChat(options = {}) {
         return false;
       }
     };
+    const buildLiveText = () => {
+      const seconds = elapsedSeconds();
+      if (!streamedText) return 'Генерируем ответ... (' + seconds + ' сек.)';
+      const preview = streamedText.slice(0, previewLimit);
+      const continuation = streamedText.length > previewLimit
+        ? '\n\n…Продолжаю генерацию…'
+        : '';
+      return preview + continuation + '\n\n⏳ ' + seconds + ' сек.';
+    };
 
     const timer = setInterval(() => {
       if (stopped || editing || !messageId) return;
+      const liveText = buildLiveText();
+      if (liveText === lastRenderedText) return;
       editing = true;
-      const seconds = elapsedSeconds();
-      editInFlight = editStatus('Генерируем ответ... (' + seconds + ' сек.)')
+      editInFlight = editStatus(liveText)
+        .then((ok) => { if (ok) lastRenderedText = liveText; })
         .finally(() => { editing = false; });
     }, 1_000);
     if (typeof timer.unref === 'function') timer.unref();
 
     return {
       elapsedSeconds,
+      update(delta, reset = false) {
+        if (reset) {
+          streamedText = '';
+          return;
+        }
+        const text = String(delta == null ? '' : delta);
+        if (text) streamedText = (streamedText + text).slice(0, MAX_MESSAGE_LENGTH);
+      },
       async finish(finalText) {
         stopped = true;
         clearInterval(timer);
