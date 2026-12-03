@@ -472,7 +472,7 @@ test('Telegram bot uses native Anthropic Messages API with the provider authenti
   assert.equal(calls[0].url, 'https://api.anthropic.com/v1/messages');
   assert.equal(calls[0].request.headers['x-api-key'], 'anthropic-test-key');
   assert.equal(calls[0].request.headers['anthropic-version'], '2023-06-01');
-  assert.ok(ctx.richMessages.at(-1).richMessage.markdown.startsWith('Ответ от Anthropic'));
+  assert.ok(ctx.editedRichMessages.at(-1).richMessage.markdown.startsWith('Ответ от Anthropic'));
 });
 
 test('code generation requests send named source files as Telegram documents', async () => {
@@ -542,7 +542,7 @@ test('code examples in explanatory replies stay inline and do not become files',
   await ctx.bot.handleMessage(message('/key valid-key'));
   await ctx.bot.handleMessage(message('Объясни, что делает пример кода.'));
   assert.equal(ctx.documents.length, 0);
-  assert.ok(ctx.richMessages.some((item) => item.richMessage.markdown.includes('console.log(2)')));
+  assert.ok(ctx.editedRichMessages.some((item) => item.richMessage.markdown.includes('console.log(2)')));
 });
 
 test('normal chat messages use Responses API for direct OpenAI Astra Pro', async () => {
@@ -581,7 +581,7 @@ test('normal chat messages use Responses API for direct OpenAI Astra Pro', async
   await ctx.bot.handleMessage(message('Review this patch.'));
   assert.equal(calls.length, 1);
   assert.equal(calls[0].url, 'https://api.openai.com/v1/responses');
-  assert.match(ctx.richMessages.at(-1).richMessage.markdown, /NORMAL_CHAT_OK/);
+  assert.match(ctx.editedRichMessages.at(-1).richMessage.markdown, /NORMAL_CHAT_OK/);
 });
 
 test('normal messages create a chat automatically and send the AI response', async () => {
@@ -592,12 +592,13 @@ test('normal messages create a chat automatically and send the AI response', asy
   assert.equal(user.chats.length, 1);
   assert.equal(user.chats[0].title, 'Чат 1');
   assert.deepEqual(user.chats[0].messages.map((x) => x.role), ['user', 'assistant']);
-  assert.match(ctx.richMessages.at(-1).richMessage.markdown, /^Ответ ИИ/);
-  assert.match(ctx.richMessages.at(-1).richMessage.markdown, /<tg-button-row align="center">/);
-  assert.match(ctx.richMessages.at(-1).richMessage.markdown, /<tg-button type="callback_data" style="success" data="regen:/);
+  const finalReply = ctx.editedRichMessages.at(-1);
+  assert.match(finalReply.richMessage.markdown, /^Ответ ИИ/);
+  assert.match(finalReply.richMessage.markdown, /<tg-button-row align="center">/);
+  assert.match(finalReply.richMessage.markdown, /<tg-button type="callback_data" style="success" data="regen:/);
   assert.ok(ctx.sent.some((item) => item.text === 'Генерируем ответ... (0 сек.)'));
   const indicator = ctx.sent.find((item) => item.text === 'Генерируем ответ... (0 сек.)');
-  assert.ok(ctx.actions.some((item) => item.type === 'delete' && item.messageId === indicator.message_id));
+  assert.equal(finalReply.messageId, indicator.message_id, 'the final answer should replace the streamed message in place');
   const completion = JSON.parse(ctx.providerCalls.at(-1).request.body);
   assert.match(completion.messages[0].content, /Отвечай без таблиц и заголовков #/);
 });
@@ -627,14 +628,14 @@ test('provider errors fall back to a plain-text status when Rich message deliver
   assert.equal(ctx.bot.store.getUser(123456).chats[0].messages.filter((item) => item.role === 'assistant').length, 0);
 });
 
-test('generation indicator updates its elapsed seconds and is removed after completion', async () => {
+test('generation indicator updates elapsed seconds while the answer streams into the same message', async () => {
   const ctx = makeBot({ fetchDelayMs: 2_300 });
   await ctx.bot.handleMessage(message('/key valid-key'));
   await ctx.bot.handleMessage(message('Подожди пару секунд.'));
   const progressEdits = ctx.editedMessages.filter((item) => /^Генерируем ответ\.\.\. \(\d+ сек\.\)$/.test(item.text));
   assert.ok(progressEdits.length >= 1);
   assert.ok(progressEdits.some((item) => Number(item.text.match(/\((\d+) сек\.\)/)[1]) >= 1));
-  assert.match(ctx.richMessages.at(-1).richMessage.markdown, /^Ответ ИИ/);
+  assert.match(ctx.editedRichMessages.at(-1).richMessage.markdown, /^Ответ ИИ/);
 });
 
 test('Telegram send failures propagate instead of being silently swallowed', async () => {
@@ -736,7 +737,7 @@ test('assistant answers are sent as Rich Markdown with the regenerate button ins
   const ctx = makeBot({ answer: '**Привет**\n# Заголовок', rejectHtml: true });
   await ctx.bot.handleMessage(message('/key valid-key'));
   await ctx.bot.handleMessage(message('Скажи привет'));
-  const richMessage = ctx.richMessages.at(-1).richMessage;
+  const richMessage = ctx.editedRichMessages.at(-1).richMessage;
   assert.match(richMessage.markdown, /^\*\*Привет\*\*\n# Заголовок/);
   assert.match(richMessage.markdown, /<tg-button-row align="center">/);
   assert.match(richMessage.markdown, /data="regen:[0-9a-f-]{36}"/);
@@ -858,7 +859,7 @@ test('queued assistant output is delivered as a rich message with its in-message
   });
 
   await waitFor(() => ctx.bot.getWorkerStats().total === 0);
-  const richMessage = ctx.richMessages.at(-1).richMessage;
+  const richMessage = ctx.editedRichMessages.at(-1).richMessage;
   assert.match(richMessage.markdown, /^\*\*Привет\*\*\n# Заголовок/);
   assert.match(richMessage.markdown, /<tg-button-row align="center">/);
   assert.equal(ctx.bot.getWorkerStats().deadLettered, 0);
@@ -2407,7 +2408,7 @@ test('AI replies include an inline regenerate button and regenerate the matching
   ctx.bot.store.save();
 
   await ctx.bot.handleMessage(message('Проверь ответ', userId, 10001));
-  const firstReply = ctx.richMessages.at(-1);
+  const firstReply = ctx.editedRichMessages.at(-1);
   const firstMarkdown = firstReply.richMessage.markdown;
   const callbackData = firstMarkdown.match(/data="(regen:[0-9a-f-]{36})"/i)?.[1];
   assert.ok(firstMarkdown.includes('<tg-button-row align="center">'));
@@ -2415,7 +2416,7 @@ test('AI replies include an inline regenerate button and regenerate the matching
   assert.match(callbackData || '', /^regen:[0-9a-f-]{36}$/i);
   assert.equal(requestCount, 1);
 
-  await ctx.bot.handleCallbackQuery(callbackQuery(callbackData, userId, firstReply.message_id));
+  await ctx.bot.handleCallbackQuery(callbackQuery(callbackData, userId, firstReply.messageId));
 
   const updatedUser = ctx.bot.store.getUser(userId);
   const chat = updatedUser.chats.find((item) => item.messages.some((entry) =>
@@ -2424,7 +2425,7 @@ test('AI replies include an inline regenerate button and regenerate the matching
   assert.equal(chat.messages.find((entry) => entry.role === 'assistant').content, 'Второй ответ');
   assert.equal(requestCount, 2);
   const editedReply = ctx.editedRichMessages.find((item) =>
-    item.messageId === firstReply.message_id && item.richMessage.markdown.includes('Второй ответ'));
+    item.messageId === firstReply.messageId && item.richMessage.markdown.includes('Второй ответ'));
   assert.ok(editedReply);
   assert.ok(editedReply.richMessage.markdown.includes('<tg-button-row align="center">'));
   assert.ok(editedReply.richMessage.markdown.includes('data="' + callbackData + '"'));
