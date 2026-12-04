@@ -4,7 +4,7 @@
 
 The relational adapter is implemented behind an explicit feature flag. The default remains STORAGE_DRIVER=local. The Render production service is not switched by this change, and no live user data has been copied or modified.
 
-The existing encrypted file store remains available as the local journal, migration source and recovery copy. In Supabase mode it is written before remote synchronization. The server only accepts startup after the Supabase snapshot has been read or the initial local-to-Supabase transfer has completed.
+The existing encrypted file store remains available as the migration source and recovery copy. In dual-write mode it is written before remote synchronization. In experimental remote-primary mode, the original snapshot is retained unchanged and only the encrypted pending journal is written for subsequent mutations. The server only accepts startup after the Supabase snapshot has been read or the initial local-to-Supabase transfer has completed.
 
 **Experimental remote-primary mode:** set `SUPABASE_REMOTE_PRIMARY=true` together with `STORAGE_DRIVER=supabase` only after a verified off-site backup and restore rehearsal. The first startup imports the existing encrypted local snapshot and verifies that Supabase contains data, then writes an encrypted project-bound marker. After that, the full local snapshot and its `.bak` are retained as recovery copies and are no longer rewritten for every save. New changes go to an AES-256-GCM encrypted `.pending` journal, flushed to Supabase before the relevant webhook/API acknowledgement. The journal is removed only after all corresponding RPC writes succeed. A restart replays the journal before starting the bot.
 
@@ -47,6 +47,8 @@ The adapter maps current runtime state into the existing normalized tables:
 
 Existing message attachments remain inside the encrypted message payload so older message records can round-trip without losing their Telegram file IDs. The standalone tn_message_attachments, tn_stored_files, tn_user_pending_actions and tn_subscription_events tables are reserved for future extraction of those concerns; the current runtime does not yet use them as independent stores.
 
+The bot currently stores Telegram media references (`file_id` and MIME type) inside the encrypted message payload; it does not download or upload the media bytes into Supabase Storage. Generated documents are held as encrypted Outbox payloads until delivery. Therefore, there are currently no Supabase Storage object bytes included in the migration. The `tn_stored_files` and `tn_message_attachments` tables are schema groundwork only; their application-level upload/download and independent object-backup workflow remain future work.
+
 ## Encryption and access control
 
 The adapter encrypts message bodies, provider credentials, system prompts, Telegram updates, outbox payloads, GitHub OAuth credentials and PKCE values in the Node.js process using AES-256-GCM before sending them to Postgres. Auxiliary settings are also serialized into an authenticated encrypted envelope. Each encrypted record uses a fresh 12-byte nonce and a 16-byte authentication tag, with a key-version field.
@@ -59,7 +61,7 @@ The RPC functions use SECURITY INVOKER, have execution revoked from PUBLIC, anon
 2. If Supabase already contains relational data and the local encrypted file has a valid Supabase migration marker, Supabase is treated as canonical and the local snapshot is refreshed.
 3. If Supabase is empty but the local encrypted file has data, the adapter uploads the local snapshot. User data, queue state and global promo/admin data are synchronized through separate transactional RPCs.
 4. If both stores contain data but the local file has no migration marker, startup stops rather than guessing which copy is newer.
-5. Each mutation is first written to the encrypted local file and marked as pending synchronization. The worker and API paths flush the pending changes to Supabase before acknowledging completion. Outbox entries are flushed as pending before a Telegram send, then flushed again after the delivered/discarded status changes. A pending marker remains in the local file if a remote write fails; the next startup retries that synchronization.
+5. In dual-write mode, each mutation is first written to the encrypted local file and marked as pending synchronization. In remote-primary mode, changes are written to the encrypted pending journal. The worker and API paths flush pending changes to Supabase before acknowledging completion. Outbox entries are flushed as pending before a Telegram send, then flushed again after the delivered/discarded status changes. Failed remote writes retain the pending state for retry after restart.
 6. A Supabase read or write error is surfaced to the caller. The adapter does not silently switch back to local-only mode.
 
 The queue snapshot retains the same bounded processing history as the existing runtime. Outbox rows use a Postgres identity sequence, while (telegram_update_id, sequence_no) remains the idempotent key. Admin logs are capped at the current runtime retention limit.
