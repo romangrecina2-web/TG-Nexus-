@@ -237,6 +237,9 @@ test('relational adapter encrypts user, message, provider, GitHub and queue payl
     update: { update_id: 1201, message: { from: { id: 7770001 }, text: 'private Telegram update' } },
     status: 'queued',
     attempts: 2,
+    lastErrorCode: 503,
+    lastErrorName: 'TelegramGatewayError',
+    lastFailedAt: now - 750,
     nextAttemptAt: now + 500,
     createdAt: now - 1000,
     outbox: [{
@@ -317,6 +320,9 @@ test('relational adapter encrypts user, message, provider, GitHub and queue payl
   assert.equal(restoredUser.pro.payments[0].telegramPaymentChargeId, 'telegram-charge-unique');
   assert.equal(restoredUser.pro.payments[1].telegramPaymentChargeId, longChargeId);
   assert.equal(restored.queue[0].update.message.text, 'private Telegram update');
+  assert.equal(restored.queue[0].lastErrorCode, 503);
+  assert.equal(restored.queue[0].lastErrorName, 'TelegramGatewayError');
+  assert.equal(restored.queue[0].lastFailedAt, now - 750);
   assert.equal(restored.queue[1].update.message.text, 'later Telegram update');
   assert.equal(restored.queue[0].outbox[0].text, 'private pending Telegram response');
   assert.deepEqual(restored.processedUpdateIds, [1200]);
