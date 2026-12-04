@@ -16,7 +16,7 @@ function createEncryptedStore(options = {}) {
   if (remotePrimaryValue && storageDriver !== 'supabase') {
     throw new Error('SUPABASE_REMOTE_PRIMARY requires STORAGE_DRIVER=supabase.');
   }
-  const supabaseUrl = String(options.supabaseUrl || process.env.SUPABASE_URL || '').trim().replace(/\\/+$/, '');
+  const supabaseUrl = String(options.supabaseUrl || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
   const supabaseProjectHash = supabaseUrl
     ? crypto.createHash('sha256').update(supabaseUrl).digest('hex')
     : '';
