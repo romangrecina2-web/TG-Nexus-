@@ -73,7 +73,7 @@ Telegram webhook использует WEBHOOK_SECRET. API-токены и клю
 
 ## Развёртывание
 
-В корне находится render.yaml для Render Blueprint. Укажите BOT_TOKEN и BOT_DATA_ENCRYPTION_KEY как секреты. AI_API_BASE_URL и AI_DEFAULT_MODEL задают значения провайдера и модели по умолчанию. WEB_SEARCH_API_URL и WEB_SEARCH_API_KEY необязательны: без внешнего сервиса backend использует встроенный резервный поиск.
+В корне находится render.yaml для Render Blueprint. Укажите BOT_TOKEN и BOT_DATA_ENCRYPTION_KEY как секреты. AI_API_BASE_URL и AI_DEFAULT_MODEL задают значения провайдера и модели по умолчанию. Для Tavily задайте WEB_SEARCH_API_URL=https://api.tavily.com/search и WEB_SEARCH_API_KEY как секрет в Render Environment. Ключ передаётся в Authorization: Bearer и не хранится в репозитории. Переменные необязательны: без внешнего сервиса backend использует встроенный резервный поиск. На один ответ предусмотрено до трёх поисковых запросов; когда лимит исчерпан, поисковый инструмент убирается из следующих запросов модели, чтобы она могла завершить ответ.
 
 WEB_APP_URL оставлен как базовый адрес статических юридических документов terms.html и privacy.html; он больше не запускает Mini App. ALLOWED_ORIGINS используется оставшимися legacy API-маршрутами. Ссылка одноразового подключения исполнителя строится из PUBLIC_BASE_URL или автоматически заданного Render RENDER_EXTERNAL_URL. Агент подключается к собственному origin Render через /api/sandbox-agent/*.
 
