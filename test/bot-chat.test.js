@@ -2742,3 +2742,105 @@ test('AI answers stream into the existing Telegram message before generation fin
   assert.ok(finalRichMessage.richMessage.markdown.includes('Частичный ответ'));
   assert.match(finalRichMessage.richMessage.markdown, /data="regen:[0-9a-f-]{36}"/i);
 });
+
+
+test('web search tool is removed after its per-answer budget so the model can finish', async () => {
+  const modelRequests = [];
+  const searchRequests = [];
+  let modelRound = 0;
+  const ctx = makeBot({
+    webSearchApiUrl: 'https://search.example/v1/search',
+    webSearchApiKey: 'server-search-key',
+    fetchImpl: async (url, request) => {
+      if (String(url) === 'https://search.example/v1/search') {
+        searchRequests.push(JSON.parse(request.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            results: [{
+              title: 'Fresh result',
+              url: 'https://source.example/current-fact',
+              content: 'Verified information for the requested topic.',
+              published_date: '2026-12-03'
+            }]
+          })
+        };
+      }
+
+      if (String(url) === 'https://api.deepseek.com/v1/chat/completions') {
+        const payload = JSON.parse(request.body);
+        modelRequests.push(payload);
+        const searchToolAvailable = (payload.tools || []).some((tool) =>
+          tool.type === 'function' && tool.function && tool.function.name === 'web_search');
+
+        if (modelRound < 3) {
+          assert.equal(searchToolAvailable, true);
+          const nextRound = ++modelRound;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              choices: [{
+                message: {
+                  role: 'assistant',
+                  content: null,
+                  tool_calls: [{
+                    id: 'call_search_' + nextRound,
+                    type: 'function',
+                    function: {
+                      name: 'web_search',
+                      arguments: JSON.stringify({ query: 'distinct search query ' + nextRound })
+                    }
+                  }]
+                },
+                finish_reason: 'tool_calls'
+              }]
+            })
+          };
+        }
+
+        assert.equal(searchToolAvailable, false);
+        const toolResults = payload.messages.filter((item) => item.role === 'tool');
+        assert.equal(toolResults.length, 3);
+        assert.ok(toolResults.every((item) => item.content.includes('https://source.example/current-fact')));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            choices: [{
+              message: {
+                role: 'assistant',
+                content: 'Итог подготовлен по найденным источникам.'
+              }
+            }]
+          })
+        };
+      }
+
+      throw new Error('Unexpected URL: ' + String(url));
+    }
+  });
+
+  const userId = 781002;
+  const user = ctx.bot.store.getUser(userId);
+  user.pro = { expiresAt: Date.now() + 60 * 60_000, payments: [{ id: 'test' }], promoRedemptions: [] };
+  user.settings = { internetSearch: true };
+  await ctx.bot.setApiKey(userId, 'provider-key', 'https://api.deepseek.com/v1');
+  const updated = ctx.bot.store.getUser(userId);
+  updated.pro = user.pro;
+  updated.settings = { ...updated.settings, internetSearch: true };
+  updated.model = 'deepseek-chat';
+  updated.modelExplicit = true;
+  const active = updated.chats[0];
+  if (active) active.model = 'deepseek-chat';
+  ctx.bot.store.save();
+
+  await ctx.bot.handleMessage(message('Find current information from the web', userId, 10022));
+
+  assert.equal(modelRequests.length, 4);
+  assert.equal(searchRequests.length, 3);
+  const stored = ctx.bot.store.getUser(userId);
+  assert.equal(stored.chats[0].messages.at(-1).role, 'assistant');
+  assert.equal(stored.chats[0].messages.at(-1).content, 'Итог подготовлен по найденным источникам.');
+});
