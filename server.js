@@ -44,6 +44,8 @@ botChat = createBotChat({
   encryptionKey: process.env.BOT_DATA_ENCRYPTION_KEY,
   dataDir: process.env.DATA_DIR,
   webAppUrl: WEB_APP_URL,
+  webSearchApiUrl: process.env.WEB_SEARCH_API_URL,
+  webSearchApiKey: process.env.WEB_SEARCH_API_KEY,
   localSandboxAgent,
   githubConnector
 });
