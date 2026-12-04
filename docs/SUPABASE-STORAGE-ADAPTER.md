@@ -6,6 +6,8 @@ The relational adapter is implemented behind an explicit feature flag. The defau
 
 The existing encrypted file store remains available as the local journal, migration source and recovery copy. In Supabase mode it is written before remote synchronization. The server only accepts startup after the Supabase snapshot has been read or the initial local-to-Supabase transfer has completed.
 
+**Current v1 limitation:** `STORAGE_DRIVER=supabase` is a dual-write mode, not remote-primary. Every save still rewrites the full encrypted local snapshot and remains subject to the 50 MiB `MAX_STORED_BYTES` limit. It therefore does not yet reduce Render disk usage or remove the local-file dependency. Do not treat this version as the final replacement for local storage.
+
 ## Configuration
 
 Set these backend-only environment variables when preparing a controlled migration:
