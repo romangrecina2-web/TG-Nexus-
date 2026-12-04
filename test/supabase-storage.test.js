@@ -441,6 +441,44 @@ test('Supabase remote-primary mode preserves the local recovery snapshot and rep
     const afterCachedMutation = fake.createStorage().fromSnapshot(fake.state);
     assert.equal(afterCachedMutation.users[userId].settings.changedAfterIntermediateFlush, 'proxy-tracked');
 
+    const updateId = 12025;
+    const queueResult = restarted.enqueueUpdate({
+      update_id: updateId,
+      message: {
+        from: { id: Number(userId) },
+        chat: { id: Number(userId) },
+        text: 'private queue journal payload'
+      }
+    });
+    assert.equal(queueResult.accepted, true);
+    const queueJournal = fs.readFileSync(journalPath, 'utf8');
+    assert.equal(queueJournal.includes('private queue journal payload'), false);
+    await restarted.flush();
+
+    const outboxEntry = restarted.appendOutbox(updateId, {
+      chatId: Number(userId),
+      text: 'private outbox journal payload',
+      options: {}
+    });
+    assert.equal(outboxEntry.index, 0);
+    await restarted.flush();
+    assert.equal(restarted.markOutboxDelivered(updateId, 0), true);
+    await restarted.flush();
+
+    const promoCreated = restarted.createPromoCode('PRIMARY01', {
+      days: 7,
+      maxUses: 2,
+      createdBy: userId
+    });
+    assert.equal(promoCreated.ok, true);
+    assert.equal(restarted.redeemPromoCode('PRIMARY01', userId).ok, true);
+    await restarted.flush();
+
+    const afterQueueAndBilling = fake.createStorage().fromSnapshot(fake.state);
+    assert.equal(afterQueueAndBilling.queue.find((item) => item.updateId === updateId).outbox[0].status, 'delivered');
+    assert.equal(afterQueueAndBilling.users[userId].pro.promoRedemptions[0].code, 'PRIMARY01');
+    assert.equal(afterQueueAndBilling.promocodes.PRIMARY01.redemptions[0].userId, userId);
+
     const localFallback = createEncryptedStore({
       encryptionKey: ENCRYPTION_KEY,
       dataDir,

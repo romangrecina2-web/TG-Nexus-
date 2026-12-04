@@ -909,6 +909,10 @@ function createEncryptedStore(options = {}) {
   function getUser(userId) {
     const current = load();
     const id = String(userId);
+    const existed = !!current.users[id];
+    const snapshotBeforeNormalization = remotePrimaryReady && existed
+      ? JSON.stringify(current.users[id])
+      : null;
     if (!current.users[id]) {
       current.users[id] = {
         apiKey: '',
@@ -957,8 +961,12 @@ function createEncryptedStore(options = {}) {
         if (!Number.isFinite(Number(item.createdAt))) item.createdAt = Number(chat.createdAt) || Date.now();
       });
     }
+    if (remotePrimaryReady) {
+      if (!existed || JSON.stringify(user) !== snapshotBeforeNormalization) dirtyUserIds.add(id);
+      return wrapUserForRemotePrimary(id, user);
+    }
     dirtyUserIds.add(id);
-    return remotePrimaryReady ? wrapUserForRemotePrimary(id, user) : user;
+    return user;
   }
 
 
