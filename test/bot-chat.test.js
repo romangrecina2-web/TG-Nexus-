@@ -2319,14 +2319,20 @@ test('PRO menu keeps tariff buttons visible while Stars billing is disabled', as
 
 test('admin refund returns Stars, revokes the purchased days, and is idempotent', async () => {
   const apiCalls = [];
+  let flushCalls = 0;
   const ctx = makeBot({
     adminIds: '123456',
     telegramApiCall: async (method, payload) => {
-      apiCalls.push({ method, payload });
+      apiCalls.push({ method, payload, flushCalls });
       if (method === 'refundStarPayment') return true;
       throw new Error('Unexpected Telegram API method: ' + method);
     }
   });
+  const originalFlush = ctx.bot.store.flush.bind(ctx.bot.store);
+  ctx.bot.store.flush = async () => {
+    flushCalls += 1;
+    return originalFlush();
+  };
   const targetId = 770009;
   const target = ctx.bot.store.getUser(targetId);
   const beforeExpiry = Date.now() + 20 * 24 * 60 * 60 * 1000;
@@ -2348,8 +2354,10 @@ test('admin refund returns Stars, revokes the purchased days, and is idempotent'
   assert.equal(apiCalls.length, 0);
   assert.match(ctx.sent.at(-1).text, /CONFIRM/);
 
+  flushCalls = 0;
   await ctx.bot.handleMessage(message('/refund ' + targetId + ' refund-charge-770009 CONFIRM', 123456, 9931));
   assert.equal(apiCalls.length, 1);
+  assert.equal(apiCalls[0].flushCalls, 1, 'refund intent must be flushed before calling Telegram');
   assert.equal(apiCalls[0].method, 'refundStarPayment');
   assert.equal(apiCalls[0].payload.user_id, targetId);
   assert.equal(apiCalls[0].payload.telegram_payment_charge_id, 'refund-charge-770009');

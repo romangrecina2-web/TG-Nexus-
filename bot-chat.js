@@ -4630,6 +4630,8 @@ async function handleProRefundCommand(chatId, actorId, args) {
       payment.refundPendingAt = Date.now();
       store.save();
     }
+    // Persist the refund intent remotely before making the irreversible Telegram API call.
+    if (typeof store.flush === 'function') await store.flush();
 
     let alreadyRefunded = false;
     try {
