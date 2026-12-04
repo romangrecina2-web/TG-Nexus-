@@ -53,7 +53,7 @@ The RPC functions use SECURITY INVOKER, have execution revoked from PUBLIC, anon
 2. If Supabase already contains relational data and the local encrypted file has a valid Supabase migration marker, Supabase is treated as canonical and the local snapshot is refreshed.
 3. If Supabase is empty but the local encrypted file has data, the adapter uploads the local snapshot. User data, queue state and global promo/admin data are synchronized through separate transactional RPCs.
 4. If both stores contain data but the local file has no migration marker, startup stops rather than guessing which copy is newer.
-5. Each mutation is first written to the encrypted local file and marked as pending synchronization. The worker and API paths flush the pending changes to Supabase before acknowledging completion. A pending marker remains in the local file if a remote write fails; the next startup retries that synchronization.
+5. Each mutation is first written to the encrypted local file and marked as pending synchronization. The worker and API paths flush the pending changes to Supabase before acknowledging completion. Outbox entries are flushed as pending before a Telegram send, then flushed again after the delivered/discarded status changes. A pending marker remains in the local file if a remote write fails; the next startup retries that synchronization.
 6. A Supabase read or write error is surfaced to the caller. The adapter does not silently switch back to local-only mode.
 
 The queue snapshot retains the same bounded processing history as the existing runtime. Outbox rows use a Postgres identity sequence, while (telegram_update_id, sequence_no) remains the idempotent key. Admin logs are capped at the current runtime retention limit.
