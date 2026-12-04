@@ -83,6 +83,8 @@ function createEncryptedStore(options = {}) {
   }) : null;
   let remoteInitialized = false;
   let remoteInitPromise = null;
+  const allowEmptyBootstrap = options.allowEmptyBootstrap === true ||
+    String(process.env.SUPABASE_ALLOW_EMPTY_BOOTSTRAP || '').trim().toLowerCase() === 'true';
   let remoteFlushPromise = null;
   const dirtyUserIds = new Set();
   let queueDirty = false;
@@ -279,6 +281,14 @@ function createEncryptedStore(options = {}) {
         lastGlobalFingerprint = globalFingerprint(state);
         saveLocalOnly();
         return state;
+      }
+
+      const localSnapshotExists = fsApi.existsSync(filePath) || fsApi.existsSync(backupPath);
+      if (!localHasData && !localSnapshotExists && !allowEmptyBootstrap) {
+        throw new Error(
+          'Supabase is empty and no local encrypted snapshot exists. ' +
+          'Set SUPABASE_ALLOW_EMPTY_BOOTSTRAP=true only after confirming this is a new empty deployment.'
+        );
       }
 
       remoteInitialized = true;

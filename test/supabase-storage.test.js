@@ -2,7 +2,10 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createSupabaseRelationalStorage } = require('../bot-chat');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createSupabaseRelationalStorage, createEncryptedStore } = require('../bot-chat');
 
 const ENCRYPTION_KEY = 'ab'.repeat(32);
 const PROJECT_URL = 'https://zejjbvqlzjthglnwamka.supabase.co';
@@ -294,6 +297,38 @@ test('relational adapter encrypts user, message, provider, GitHub and queue payl
 
   const wrongKeyStorage = fake.createStorage('cd'.repeat(32));
   assert.throws(() => wrongKeyStorage.fromSnapshot(fake.state), /decrypt|key/i);
+});
+
+test('empty Supabase bootstrap fails closed when the local encrypted snapshot is missing', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-nexus-supabase-bootstrap-'));
+  const options = {
+    encryptionKey: ENCRYPTION_KEY,
+    storageDriver: 'supabase',
+    supabaseUrl: PROJECT_URL,
+    supabaseServiceRoleKey: SERVICE_KEY,
+    storageFetchImpl: async () => new Response(JSON.stringify(emptySnapshot()), {
+      status: 200,
+      headers: { 'content-type': 'application/json' }
+    })
+  };
+
+  try {
+    const guarded = createEncryptedStore({
+      ...options,
+      dataDir: path.join(root, 'guarded')
+    });
+    await assert.rejects(guarded.initialize(), /SUPABASE_ALLOW_EMPTY_BOOTSTRAP/);
+
+    const explicitlyApproved = createEncryptedStore({
+      ...options,
+      dataDir: path.join(root, 'new-empty-project'),
+      allowEmptyBootstrap: true
+    });
+    await explicitlyApproved.initialize();
+    assert.equal(await explicitlyApproved.flush(), true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('Supabase RPC requests use the server-side service key and fail safely on authorization errors', async () => {

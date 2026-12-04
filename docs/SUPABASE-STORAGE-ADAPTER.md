@@ -66,9 +66,10 @@ Do not set STORAGE_DRIVER=supabase in production until all of the following are 
 2. The Supabase project backup procedure is configured independently of the public GitHub repository.
 3. The same encryption key and Supabase service-role key are present only in the backend's private environment.
 4. The adapter's unit tests and GitHub Actions checks pass.
-5. A staging run confirms user count, chat/message count, provider-key decryption, GitHub reconnect state, forum topics, payment idempotency, promo redemptions, queue recovery and outbox delivery.
-6. A restore test confirms that an encrypted snapshot can be read with the configured application key.
-7. A rollback plan is ready and the old storage is retained unchanged.
+5. If there is genuinely no local snapshot and the Supabase project is verified empty, explicitly set SUPABASE_ALLOW_EMPTY_BOOTSTRAP=true for that first startup.
+6. A staging run confirms user count, chat/message count, provider-key decryption, GitHub reconnect state, forum topics, payment idempotency, promo redemptions, queue recovery and outbox delivery.
+7. A restore test confirms that an encrypted snapshot can be read with the configured application key.
+8. A rollback plan is ready and the old storage is retained unchanged.
 
 The initial transfer uses the local encrypted file if Supabase is empty. Do not start a second backend instance against the same database while a migration or queue worker is active.
 
