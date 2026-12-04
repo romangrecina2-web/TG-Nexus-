@@ -7182,7 +7182,7 @@ function createSupabaseRelationalStorage(options = {}) {
       if (!item || !item.payload || !Number(item.amount) || !Number(item.days)) continue;
       snapshot.payments.push({
         telegram_user_id: id,
-        invoice_payload: String(item.payload).slice(0, 256),
+        invoice_payload: String(item.payload).slice(0, 128),
         amount_stars: Math.round(Number(item.amount)),
         currency: item.currency === 'XTR' ? 'XTR' : 'XTR',
         duration_days: Math.max(1, Math.min(365, Math.round(Number(item.days)))),
@@ -7197,7 +7197,7 @@ function createSupabaseRelationalStorage(options = {}) {
       const status = item.refundedAt ? 'refunded' : item.refundPendingAt ? 'refund_pending' : 'paid';
       snapshot.payments.push({
         telegram_user_id: id,
-        invoice_payload: String(item.invoicePayload || 'paid:' + chargeId).slice(0, 256),
+        invoice_payload: String(item.invoicePayload || ('paid:' + crypto.createHash('sha256').update(chargeId).digest('hex').slice(0, 32))).slice(0, 128),
         amount_stars: Math.max(1, Math.min(100_000, Math.round(Number(item.amount) || 1))),
         currency: 'XTR',
         duration_days: Math.max(1, Math.min(365, Math.round(Number(item.days) || 1))),

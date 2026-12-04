@@ -201,8 +201,20 @@ test('relational adapter encrypts user, message, provider, GitHub and queue payl
     modelCatalogState: { search: 'keep this setting' }
   };
 
+  const longChargeId = 'legacy-charge-' + 'x'.repeat(300);
+  user.pro.payments.push({
+    telegramPaymentChargeId: longChargeId,
+    amount: 199,
+    currency: 'XTR',
+    days: 31,
+    paidAt: now - 400,
+    expiresAt: now + 172800000
+  });
+
   await storage.syncUser(userId, user);
   const userCall = fake.calls.find((call) => call.url.endsWith('/tn_sync_user_snapshot'));
+  const normalizedPayments = JSON.parse(userCall.request.body).p_snapshot.payments;
+  assert.ok(normalizedPayments.every((payment) => payment.invoice_payload.length <= 128));
   assert.ok(userCall);
   const userPayload = JSON.stringify(JSON.parse(userCall.request.body).p_snapshot);
   for (const secret of [
