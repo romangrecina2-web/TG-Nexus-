@@ -579,7 +579,7 @@ function createSupabaseRelationalStorage(options = {}) {
         action: String(item.action || 'unknown').slice(0, 48),
         target_telegram_user_id: Number.isSafeInteger(Number(item.targetId)) && Number(item.targetId) > 0
           ? Number(item.targetId) : null,
-        summary: String(item.summary || '').replace(/[\\r\\n\\t]+/g, ' ').slice(0, 180),
+        summary: String(item.summary || '').replace(/[\r\n\t]+/g, ' ').slice(0, 180),
         created_at: iso(at),
         metadata: {}
       };
