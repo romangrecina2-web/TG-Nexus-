@@ -214,8 +214,10 @@ function createGitHubMcpConnector(options = {}) {
     return user;
   }
 
-  function saveStore() {
-    getStore().save();
+  async function saveStore() {
+    const store = getStore();
+    store.save();
+    if (typeof store.flush === 'function') await store.flush();
   }
 
   function createSignedState(userId, nonce) {
@@ -247,7 +249,7 @@ function createGitHubMcpConnector(options = {}) {
       createdAt: Date.now(),
       expiresAt: Date.now() + 10 * 60_000
     };
-    saveStore();
+    await saveStore();
 
     const config = getConfig();
     const url = new URL('https://github.com/login/oauth/authorize');
@@ -338,7 +340,7 @@ function createGitHubMcpConnector(options = {}) {
       ? Date.now() + Number(payload.refresh_token_expires_in) * 1000
       : record.refreshTokenExpiresAt || null;
     record.updatedAt = Date.now();
-    saveStore();
+    await saveStore();
     tokenCache.clear();
     return record.accessToken;
   }
@@ -404,7 +406,7 @@ function createGitHubMcpConnector(options = {}) {
     if (!user.githubConnector) throw new Error('Connect GitHub first using /connectors.');
     const repositories = await fetchInstallationRepositories(userId, installationId);
     user.githubConnector.pendingInstallationId = Number(installationId);
-    saveStore();
+    await saveStore();
     return repositories;
   }
 
@@ -422,7 +424,7 @@ function createGitHubMcpConnector(options = {}) {
     record.pendingInstallationId = null;
     record.enabled = false;
     record.updatedAt = Date.now();
-    saveStore();
+    await saveStore();
     tokenCache.clear();
     return selected;
   }
@@ -630,7 +632,7 @@ function createGitHubMcpConnector(options = {}) {
     const user = getUser(userId);
     delete user.githubConnector;
     delete user.githubOAuthPending;
-    saveStore();
+    await saveStore();
     for (const key of tokenCache.keys()) {
       if (key.startsWith(String(userId) + ':')) tokenCache.delete(key);
     }
@@ -644,7 +646,7 @@ function createGitHubMcpConnector(options = {}) {
     }
     user.githubConnector.enabled = user.githubConnector.enabled !== true;
     user.githubConnector.updatedAt = Date.now();
-    saveStore();
+    await saveStore();
     return user.githubConnector.enabled;
   }
 
@@ -688,7 +690,7 @@ function createGitHubMcpConnector(options = {}) {
         return true;
       }
       delete user.githubOAuthPending;
-      saveStore();
+      await saveStore();
 
       const tokenPayload = await exchangeOAuthCode(code, pending.codeVerifier);
       const profile = await githubRequest('/user', tokenPayload.access_token);
@@ -711,7 +713,7 @@ function createGitHubMcpConnector(options = {}) {
         enabled: false,
         updatedAt: Date.now()
       };
-      saveStore();
+      await saveStore();
 
       const bot = getBot();
       if (bot && typeof bot.sendMessage === 'function') {

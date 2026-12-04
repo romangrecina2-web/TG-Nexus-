@@ -653,6 +653,7 @@
 
 
   async function flushPendingOutbox(updateId) {
+    if (typeof store.flush === 'function') await store.flush();
     const state = store.getOutboxState(updateId);
     for (const entry of state.pending) {
       if (entry.kind === 'document') {
@@ -668,6 +669,7 @@
         await rawSendTelegramMessage(entry.chatId, entry.text, entry.options || {});
       }
       store.markOutboxDelivered(updateId, entry.index);
+      if (typeof store.flush === 'function') await store.flush();
     }
   }
 
@@ -690,6 +692,7 @@
 
   async function runQueuedUpdate(job) {
     try {
+      if (typeof store.flush === 'function') await store.flush();
       const outbox = store.getOutboxState(job.updateId);
       if (outbox.exists) {
         await flushPendingOutbox(job.updateId);
@@ -706,9 +709,11 @@
         await flushPendingOutbox(job.updateId);
       }
       store.completeUpdate(job.updateId);
+      if (typeof store.flush === 'function') await store.flush();
     } catch (error) {
       try {
         const result = store.retryUpdate(job.updateId, error, { maxAttempts: workerMaxAttempts });
+        if (typeof store.flush === 'function') await store.flush();
         if (result.deadLettered) {
           console.error('Telegram update moved to dead-letter storage.', {
             updateId: job.updateId,

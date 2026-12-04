@@ -1,0 +1,315 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createSupabaseRelationalStorage } = require('../bot-chat');
+
+const ENCRYPTION_KEY = 'ab'.repeat(32);
+const PROJECT_URL = 'https://zejjbvqlzjthglnwamka.supabase.co';
+const SERVICE_KEY = 'service-role-test-key-not-a-real-secret';
+
+function emptySnapshot() {
+  return {
+    users: [],
+    user_settings: [],
+    provider_credentials: [],
+    chats: [],
+    messages: [],
+    telegram_topics: [],
+    user_pro_status: [],
+    payments: [],
+    integrations: [],
+    integration_oauth_sessions: [],
+    telegram_updates: [],
+    telegram_outbox: [],
+    promo_codes: [],
+    promo_redemptions: [],
+    admin_logs: []
+  };
+}
+
+function createFakeSupabase() {
+  const state = emptySnapshot();
+  const calls = [];
+  const fetchImpl = async (url, request) => {
+    calls.push({ url: String(url), request });
+    const method = String(url).split('/').pop();
+    if (method === 'tn_export_storage_snapshot') {
+      return new Response(JSON.stringify(state), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+
+    const body = JSON.parse(request.body || '{}');
+    if (method === 'tn_sync_user_snapshot') {
+      const p = body.p_snapshot;
+      const replace = (key, rows) => {
+        state[key] = (state[key] || []).filter((row) =>
+          String(row.telegram_user_id) !== String(body.p_user_id));
+        state[key].push(...rows);
+      };
+      replace('users', [p.user]);
+      replace('user_settings', [p.settings]);
+      replace('provider_credentials', p.credential ? [p.credential] : []);
+      replace('chats', p.chats);
+      replace('messages', p.messages);
+      replace('telegram_topics', p.telegram_topics);
+      replace('user_pro_status', [{ telegram_user_id: body.p_user_id, ...p.pro_status }]);
+      replace('payments', p.payments);
+      replace('promo_redemptions', p.promo_redemptions);
+      replace('integrations', p.integration ? [p.integration] : []);
+      replace('integration_oauth_sessions', p.oauth_session ? [p.oauth_session] : []);
+    } else if (method === 'tn_sync_queue_snapshot') {
+      state.telegram_updates = body.p_snapshot.updates;
+      state.telegram_outbox = body.p_snapshot.outbox;
+    } else if (method === 'tn_sync_global_snapshot') {
+      state.promo_codes = body.p_snapshot.promo_codes;
+      state.promo_redemptions = [
+        ...state.promo_redemptions.filter((row) =>
+          !body.p_snapshot.promo_redemptions.some((next) =>
+            next.code === row.code && String(next.telegram_user_id) === String(row.telegram_user_id))),
+        ...body.p_snapshot.promo_redemptions
+      ];
+      state.admin_logs = body.p_snapshot.admin_logs;
+    } else {
+      throw new Error('Unexpected Supabase RPC: ' + method);
+    }
+
+    return new Response(null, { status: 204 });
+  };
+
+  return {
+    state,
+    calls,
+    fetchImpl,
+    createStorage(key = ENCRYPTION_KEY) {
+      return createSupabaseRelationalStorage({
+        url: PROJECT_URL,
+        serviceRoleKey: SERVICE_KEY,
+        encryptionKey: key,
+        fetchImpl
+      });
+    }
+  };
+}
+
+test('Supabase storage rejects missing credentials and unsafe endpoints', () => {
+  assert.throws(() => createSupabaseRelationalStorage({
+    url: PROJECT_URL,
+    encryptionKey: ENCRYPTION_KEY
+  }), /SUPABASE_SERVICE_ROLE_KEY/);
+
+  assert.throws(() => createSupabaseRelationalStorage({
+    url: 'http://example.supabase.co',
+    serviceRoleKey: SERVICE_KEY,
+    encryptionKey: ENCRYPTION_KEY
+  }), /HTTPS/);
+});
+
+test('relational adapter encrypts user, message, provider, GitHub and queue payloads and restores them', async () => {
+  const fake = createFakeSupabase();
+  const storage = fake.createStorage();
+  const empty = await storage.loadState();
+  assert.deepEqual(Object.keys(empty.users), []);
+  assert.equal(empty.version, 1);
+
+  const userId = '781002';
+  const chatId = '8ea3a7d0-7d9b-4ae9-a7e3-c56d6fc55d2a';
+  const messageId = '3c6d35ac-a3e7-4c57-a6d3-d574f5fa1120';
+  const now = Date.now();
+  const user = {
+    id: userId,
+    createdAt: now - 10_000,
+    language: 'en',
+    termsAcceptedVersion: '2026-11',
+    termsAcceptedAt: new Date(now - 5_000).toISOString(),
+    apiKey: 'provider-secret-value',
+    apiProviderId: 'deepseek',
+    apiBaseUrl: 'https://api.deepseek.com/v1',
+    apiBaseUrlExplicit: true,
+    apiProtocol: 'openai',
+    apiAuthType: 'bearer',
+    modelsEndpoint: true,
+    model: 'deepseek-chat',
+    modelExplicit: true,
+    activeChatId: chatId,
+    settings: {
+      systemPrompt: 'private custom system prompt',
+      internetSearch: true,
+      sandbox: true,
+      agentCount: 3,
+      maxTokens: 4096,
+      requestTimeoutSeconds: 600,
+      privateCustomOption: 'not public'
+    },
+    chats: [{
+      id: chatId,
+      title: 'Private chat',
+      model: 'deepseek-chat',
+      createdAt: now - 9_000,
+      updatedAt: now,
+      messages: [{
+        id: messageId,
+        role: 'user',
+        content: 'private message contents',
+        createdAt: now - 2_000,
+        attachments: [{ type: 'image', fileId: 'telegram-file-id' }]
+      }]
+    }],
+    telegramTopics: { welcome: 11, settings: 12, chats: { [chatId]: 13 } },
+    pro: {
+      expiresAt: now + 86_400_000,
+      trialStartedAt: now - 1000,
+      trialExpiresAt: now + 86_400_000,
+      payments: [{
+        telegramPaymentChargeId: 'telegram-charge-unique',
+        amount: 199,
+        currency: 'XTR',
+        days: 31,
+        paidAt: now - 500,
+        expiresAt: now + 86_400_000
+      }],
+      promoRedemptions: [{ code: 'WELCOME2026', redeemedAt: now - 100 }]
+    },
+    pendingStarPayments: [{
+      payload: 'tgnexuspro1_pending',
+      amount: 70,
+      currency: 'XTR',
+      days: 7,
+      createdAt: now,
+      expiresAt: now + 60_000
+    }],
+    githubConnector: {
+      id: '12345',
+      login: 'example-user',
+      accessToken: 'github-access-token-private',
+      refreshToken: 'github-refresh-token-private',
+      accessTokenExpiresAt: now + 60_000,
+      refreshTokenExpiresAt: now + 600_000,
+      enabled: true,
+      selectedRepository: { id: 9001, fullName: 'example/private-repo', private: true }
+    },
+    githubOAuthPending: {
+      nonceHash: 'nonce-hash-value',
+      codeVerifier: 'github-pkce-verifier-private',
+      expiresAt: now + 60_000
+    },
+    modelCatalogState: { search: 'keep this setting' }
+  };
+
+  await storage.syncUser(userId, user);
+  const userCall = fake.calls.find((call) => call.url.endsWith('/tn_sync_user_snapshot'));
+  assert.ok(userCall);
+  const userPayload = JSON.stringify(JSON.parse(userCall.request.body).p_snapshot);
+  for (const secret of [
+    'provider-secret-value',
+    'private custom system prompt',
+    'private message contents',
+    'github-access-token-private',
+    'github-refresh-token-private',
+    'github-pkce-verifier-private'
+  ]) {
+    assert.equal(userPayload.includes(secret), false, secret + ' must not be sent in plaintext.');
+  }
+
+  const pendingUpdate = {
+    updateId: 1201,
+    userKey: userId,
+    update: { update_id: 1201, message: { text: 'private Telegram update' } },
+    status: 'queued',
+    attempts: 2,
+    nextAttemptAt: now + 500,
+    createdAt: now - 1000,
+    outbox: [{
+      chatId: Number(userId),
+      kind: 'message',
+      text: 'private pending Telegram response',
+      options: {},
+      status: 'pending',
+      createdAt: now
+    }]
+  };
+  await storage.syncQueue({
+    queue: [pendingUpdate],
+    processedUpdateIds: [1200],
+    deadLetterUpdates: [{
+      updateId: 1199,
+      userKey: userId,
+      attempts: 8,
+      errorCode: 500,
+      errorName: 'NetworkError',
+      failedAt: now - 10_000
+    }]
+  });
+
+  const queueCall = fake.calls.find((call) => call.url.endsWith('/tn_sync_queue_snapshot'));
+  const queuePayload = JSON.stringify(JSON.parse(queueCall.request.body).p_snapshot);
+  assert.equal(queuePayload.includes('private Telegram update'), false);
+  assert.equal(queuePayload.includes('private pending Telegram response'), false);
+  assert.equal(Object.hasOwn(JSON.parse(queueCall.request.body).p_snapshot.outbox[0], 'id'), false);
+
+  await storage.syncGlobal({
+    promocodes: {
+      WELCOME2026: {
+        days: 7,
+        maxUses: 25,
+        enabled: true,
+        createdAt: now - 5000,
+        createdBy: userId,
+        redemptions: [{ userId, redeemedAt: now - 100 }]
+      }
+    },
+    adminLogs: [{
+      at: now,
+      actorId: userId,
+      action: 'test',
+      targetId: userId,
+      summary: 'Storage adapter test'
+    }]
+  });
+
+  const restored = storage.fromSnapshot(fake.state);
+  const restoredUser = restored.users[userId];
+  assert.ok(restoredUser);
+  assert.equal(restoredUser.apiKey, 'provider-secret-value');
+  assert.equal(restoredUser.settings.systemPrompt, 'private custom system prompt');
+  assert.equal(restoredUser.settings.privateCustomOption, 'not public');
+  assert.equal(restoredUser.chats[0].id, chatId);
+  assert.equal(restoredUser.chats[0].messages[0].id, messageId);
+  assert.equal(restoredUser.chats[0].messages[0].content, 'private message contents');
+  assert.equal(restoredUser.chats[0].messages[0].attachments[0].fileId, 'telegram-file-id');
+  assert.equal(restoredUser.activeChatId, chatId);
+  assert.equal(restoredUser.telegramTopics.chats[chatId], 13);
+  assert.equal(restoredUser.githubConnector.accessToken, 'github-access-token-private');
+  assert.equal(restoredUser.githubOAuthPending.codeVerifier, 'github-pkce-verifier-private');
+  assert.equal(restoredUser.pendingStarPayments[0].payload, 'tgnexuspro1_pending');
+  assert.equal(restoredUser.pro.payments[0].telegramPaymentChargeId, 'telegram-charge-unique');
+  assert.equal(restored.queue[0].update.message.text, 'private Telegram update');
+  assert.equal(restored.queue[0].outbox[0].text, 'private pending Telegram response');
+  assert.deepEqual(restored.processedUpdateIds, [1200]);
+  assert.equal(restored.deadLetterUpdates[0].updateId, 1199);
+  assert.equal(restored.promocodes.WELCOME2026.redemptions[0].userId, userId);
+  assert.equal(restored.adminLogs[0].summary, 'Storage adapter test');
+
+  const wrongKeyStorage = fake.createStorage('cd'.repeat(32));
+  assert.throws(() => wrongKeyStorage.fromSnapshot(fake.state), /decrypt|key/i);
+});
+
+test('Supabase RPC requests use the server-side service key and fail safely on authorization errors', async () => {
+  const calls = [];
+  const storage = createSupabaseRelationalStorage({
+    url: PROJECT_URL,
+    serviceRoleKey: SERVICE_KEY,
+    encryptionKey: ENCRYPTION_KEY,
+    fetchImpl: async (url, request) => {
+      calls.push({ url: String(url), request });
+      return new Response('{"message":"forbidden"}', { status: 401 });
+    }
+  });
+
+  await assert.rejects(storage.loadState(), /HTTP 401/);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].request.headers.apikey, SERVICE_KEY);
+  assert.equal(calls[0].request.headers.authorization, 'Bearer ' + SERVICE_KEY);
+});

@@ -170,6 +170,8 @@
     withMessageThread,
     ensureTelegramTopic,
     setTelegramTopicsEnabled,
+    initializeStorage: () => store.initialize(),
+    flushStorage: () => store.flush(),
     store,
     apiBaseUrl
   };
@@ -181,6 +183,7 @@ module.exports = {
   DEFAULT_MODEL,
   createBotChat,
   createEncryptedStore,
+  createSupabaseRelationalStorage,
   normalizeApiBase,
   parseEncryptionKey,
   markdownToTelegramHtml,

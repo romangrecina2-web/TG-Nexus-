@@ -1,0 +1,85 @@
+# Supabase relational storage adapter
+
+## Status
+
+The relational adapter is implemented behind an explicit feature flag. The default remains STORAGE_DRIVER=local. The Render production service is not switched by this change, and no live user data has been copied or modified.
+
+The existing encrypted file store remains available as the local journal, migration source and recovery copy. In Supabase mode it is written before remote synchronization. The server only accepts startup after the Supabase snapshot has been read or the initial local-to-Supabase transfer has completed.
+
+## Configuration
+
+Set these backend-only environment variables when preparing a controlled migration:
+
+| Variable | Purpose |
+| --- | --- |
+| STORAGE_DRIVER | local or supabase |
+| SUPABASE_URL | HTTPS URL of the existing tg-nexus-prod project |
+| SUPABASE_SERVICE_ROLE_KEY | Service-role key; server-side only |
+| BOT_DATA_ENCRYPTION_KEY | Existing 32-byte key, unchanged from the encrypted file store |
+
+Do not put secrets in .env.example, source code, GitHub Actions variables or user-facing logs. Add the actual values only to the backend's private environment.
+
+**Do not rotate BOT_DATA_ENCRYPTION_KEY during the migration.** The same key is required to read the old encrypted file and decrypt data already stored in Supabase. Key rotation needs a separate re-encryption procedure.
+
+## Data layout
+
+The adapter maps current runtime state into the existing normalized tables:
+
+| Runtime data | Supabase tables |
+| --- | --- |
+| Telegram identity and legal consent | tn_users |
+| Provider endpoint and model settings | tn_user_settings |
+| Provider API key | tn_provider_credentials |
+| Chats and messages | tn_chats, tn_messages |
+| Telegram forum topic IDs | tn_telegram_topics |
+| PRO status and trial | tn_user_pro_status |
+| Stars invoices and payment history | tn_payments |
+| Promo codes and redemptions | tn_promo_codes, tn_promo_redemptions |
+| GitHub integration and OAuth state | tn_integrations, tn_integration_oauth_sessions |
+| Telegram queue and outbox | tn_telegram_updates, tn_telegram_outbox |
+| Admin audit log | tn_admin_logs |
+
+Existing message attachments remain inside the encrypted message payload so older message records can round-trip without losing their Telegram file IDs. The standalone tn_message_attachments, tn_stored_files, tn_user_pending_actions and tn_subscription_events tables are reserved for future extraction of those concerns; the current runtime does not yet use them as independent stores.
+
+## Encryption and access control
+
+The adapter encrypts message bodies, provider credentials, system prompts, Telegram updates, outbox payloads, GitHub OAuth credentials and PKCE values in the Node.js process using AES-256-GCM before sending them to Postgres. Auxiliary settings are also serialized into an authenticated encrypted envelope. Each encrypted record uses a fresh 12-byte nonce and a 16-byte authentication tag, with a key-version field.
+
+The RPC functions use SECURITY INVOKER, have execution revoked from PUBLIC, anon and authenticated, and are granted to service_role only. The underlying tables retain RLS and server-only table grants. Never use the service-role key in a browser, Mini App or Telegram client.
+
+## Startup and synchronization behavior
+
+1. The backend initializes storage before creating the HTTP listener or starting the Telegram worker.
+2. If Supabase already contains relational data and the local encrypted file has a valid Supabase migration marker, Supabase is treated as canonical and the local snapshot is refreshed.
+3. If Supabase is empty but the local encrypted file has data, the adapter uploads the local snapshot. User data, queue state and global promo/admin data are synchronized through separate transactional RPCs.
+4. If both stores contain data but the local file has no migration marker, startup stops rather than guessing which copy is newer.
+5. Each mutation is first written to the encrypted local file and marked as pending synchronization. The worker and API paths flush the pending changes to Supabase before acknowledging completion. A pending marker remains in the local file if a remote write fails; the next startup retries that synchronization.
+6. A Supabase read or write error is surfaced to the caller. The adapter does not silently switch back to local-only mode.
+
+The queue snapshot retains the same bounded processing history as the existing runtime. Outbox rows use a Postgres identity sequence, while (telegram_update_id, sequence_no) remains the idempotent key. Admin logs are capped at the current runtime retention limit.
+
+## Controlled migration procedure
+
+Do not set STORAGE_DRIVER=supabase in production until all of the following are true:
+
+1. The exact current encrypted file from the running backend has been copied to a private, encrypted backup location and its integrity has been checked.
+2. The Supabase project backup procedure is configured independently of the public GitHub repository.
+3. The same encryption key and Supabase service-role key are present only in the backend's private environment.
+4. The adapter's unit tests and GitHub Actions checks pass.
+5. A staging run confirms user count, chat/message count, provider-key decryption, GitHub reconnect state, forum topics, payment idempotency, promo redemptions, queue recovery and outbox delivery.
+6. A restore test confirms that an encrypted snapshot can be read with the configured application key.
+7. A rollback plan is ready and the old storage is retained unchanged.
+
+The initial transfer uses the local encrypted file if Supabase is empty. Do not start a second backend instance against the same database while a migration or queue worker is active.
+
+## Rollback and recovery
+
+Do not delete telegram-bot-store.enc or its .bak file after the first Supabase run. Do not drop public.tg_nexus_state or any legacy table as part of this adapter rollout. Both are retained until a separately reviewed cleanup step.
+
+If a deployment fails, first stop writes and inspect the local storageMeta.pendingRemoteSync marker and Supabase row counts. Do not point an older local-only process at a newer database and assume it will merge changes. If Supabase has accepted writes after the local snapshot, restore from the verified database/off-site backup or rehydrate the local snapshot from Supabase using the same encryption key.
+
+## Tests
+
+test/supabase-storage.test.js covers configuration validation, remote error handling, encryption of user/message/provider/GitHub/queue payloads and round-trip reconstruction of the runtime state. npm test also runs the generated bundle check.
+
+A passing unit test is not a production migration. The live cutover still requires an encrypted backup of the running Render file and a staging/restore rehearsal.

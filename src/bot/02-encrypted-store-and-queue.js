@@ -6,6 +6,45 @@ function createEncryptedStore(options = {}) {
   const fsApi = options.fs || fs;
   let state = null;
   let recoveredFromBackup = false;
+  const storageDriver = String(options.storageDriver || process.env.STORAGE_DRIVER || 'local').trim().toLowerCase();
+  const remoteStorage = storageDriver === 'supabase' ? createSupabaseRelationalStorage({
+    url: options.supabaseUrl || process.env.SUPABASE_URL,
+    serviceRoleKey: options.supabaseServiceRoleKey || process.env.SUPABASE_SERVICE_ROLE_KEY,
+    encryptionKey: options.encryptionKey,
+    fetchImpl: options.storageFetchImpl,
+    apiBaseUrl: options.apiBaseUrl,
+    defaultModel: options.defaultModel
+  }) : null;
+  let remoteInitialized = false;
+  let remoteInitPromise = null;
+  let remoteFlushPromise = null;
+  const dirtyUserIds = new Set();
+  let queueDirty = false;
+  let globalDirty = false;
+  let lastQueueFingerprint = '';
+  let lastGlobalFingerprint = '';
+  let suppressRemoteTracking = false;
+
+  function queueFingerprint(current) {
+    return JSON.stringify([current.queue, current.processedUpdateIds, current.deadLetterUpdates]);
+  }
+
+  function globalFingerprint(current) {
+    return JSON.stringify([current.promocodes, current.adminLogs]);
+  }
+
+  function hasLocalData(current) {
+    return Object.keys(current.users || {}).length > 0 ||
+      (current.queue || []).length > 0 ||
+      (current.processedUpdateIds || []).length > 0 ||
+      (current.deadLetterUpdates || []).length > 0 ||
+      Object.keys(current.promocodes || {}).length > 0 ||
+      (current.adminLogs || []).length > 0;
+  }
+
+  function cloneJson(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
 
   function decodeStoreFile(sourcePath) {
     const packedText = fsApi.readFileSync(sourcePath, 'utf8');
@@ -70,6 +109,14 @@ function createEncryptedStore(options = {}) {
 
   function save() {
     const current = load();
+    if (remoteStorage && remoteInitialized && !suppressRemoteTracking) {
+      current.storageMeta = {
+        driver: 'supabase',
+        version: 1,
+        pendingRemoteSync: true,
+        lastRemoteSyncAt: Number(current.storageMeta && current.storageMeta.lastRemoteSyncAt) || 0
+      };
+    }
     const plain = Buffer.from(JSON.stringify(current), 'utf8');
     if (plain.length > MAX_STORED_BYTES) throw new Error('Encrypted storage is full.');
 
@@ -105,6 +152,157 @@ function createEncryptedStore(options = {}) {
     } finally {
       try { if (fsApi.existsSync(tempPath)) fsApi.unlinkSync(tempPath); } catch {}
     }
+
+    if (remoteStorage && remoteInitialized && !suppressRemoteTracking) {
+      const nextQueueFingerprint = queueFingerprint(current);
+      const nextGlobalFingerprint = globalFingerprint(current);
+      if (nextQueueFingerprint !== lastQueueFingerprint) {
+        queueDirty = true;
+        lastQueueFingerprint = nextQueueFingerprint;
+      }
+      if (nextGlobalFingerprint !== lastGlobalFingerprint) {
+        globalDirty = true;
+        lastGlobalFingerprint = nextGlobalFingerprint;
+      }
+    }
+  }
+
+  function saveLocalOnly() {
+    suppressRemoteTracking = true;
+    try { save(); } finally { suppressRemoteTracking = false; }
+  }
+
+  async function initializeStorage() {
+    if (!remoteStorage) return load();
+    if (remoteInitialized) return load();
+    if (remoteInitPromise) return remoteInitPromise;
+
+    remoteInitPromise = (async () => {
+      const local = load();
+      const localHasData = hasLocalData(local);
+      const remoteSnapshot = await remoteStorage.fetchSnapshot();
+      const remoteHasData = remoteStorage.hasData(remoteSnapshot);
+
+      if (remoteHasData) {
+        if (localHasData && (!local.storageMeta || local.storageMeta.driver !== 'supabase')) {
+          throw new Error(
+            'Both local encrypted storage and Supabase contain data, but no completed migration marker exists. ' +
+            'Startup was stopped to avoid overwriting either copy.'
+          );
+        }
+
+        remoteInitialized = true;
+        if (localHasData && local.storageMeta.pendingRemoteSync === true) {
+          for (const userId of Object.keys(local.users || {})) dirtyUserIds.add(userId);
+          queueDirty = true;
+          globalDirty = true;
+          lastQueueFingerprint = queueFingerprint(local);
+          lastGlobalFingerprint = globalFingerprint(local);
+          await flushStorage();
+          return state;
+        }
+
+        state = remoteStorage.fromSnapshot(remoteSnapshot);
+        state.storageMeta = {
+          driver: 'supabase',
+          version: 1,
+          pendingRemoteSync: false,
+          lastRemoteSyncAt: Number(local.storageMeta && local.storageMeta.lastRemoteSyncAt) || Date.now()
+        };
+        lastQueueFingerprint = queueFingerprint(state);
+        lastGlobalFingerprint = globalFingerprint(state);
+        saveLocalOnly();
+        return state;
+      }
+
+      remoteInitialized = true;
+      if (localHasData) {
+        for (const userId of Object.keys(local.users || {})) dirtyUserIds.add(userId);
+        queueDirty = true;
+        globalDirty = true;
+        lastQueueFingerprint = queueFingerprint(local);
+        lastGlobalFingerprint = globalFingerprint(local);
+        await flushStorage();
+      }
+      state.storageMeta = {
+        driver: 'supabase',
+        version: 1,
+        pendingRemoteSync: false,
+        lastRemoteSyncAt: Number(state.storageMeta && state.storageMeta.lastRemoteSyncAt) || Date.now()
+      };
+      lastQueueFingerprint = queueFingerprint(state);
+      lastGlobalFingerprint = globalFingerprint(state);
+      saveLocalOnly();
+      return state;
+    })();
+
+    try {
+      return await remoteInitPromise;
+    } finally {
+      remoteInitPromise = null;
+    }
+  }
+
+  async function flushStorage() {
+    if (!remoteStorage) return true;
+    if (!remoteInitialized) {
+      throw new Error('Supabase storage has not been initialized.');
+    }
+    if (remoteFlushPromise) return remoteFlushPromise;
+
+    remoteFlushPromise = (async () => {
+      while (dirtyUserIds.size || queueDirty || globalDirty) {
+        const userIds = [...dirtyUserIds];
+        userIds.forEach((id) => dirtyUserIds.delete(id));
+        const writeQueue = queueDirty;
+        const writeGlobal = globalDirty;
+        queueDirty = false;
+        globalDirty = false;
+
+        try {
+          if (writeGlobal) {
+            const current = load();
+            await remoteStorage.syncGlobal({
+              promocodes: cloneJson(current.promocodes || {}),
+              adminLogs: cloneJson(current.adminLogs || [])
+            });
+          }
+
+          for (const userId of userIds) {
+            const current = load();
+            const user = current.users[userId];
+            if (user) await remoteStorage.syncUser(userId, cloneJson(user));
+          }
+
+          if (writeQueue) {
+            const current = load();
+            await remoteStorage.syncQueue({
+              queue: cloneJson(current.queue || []),
+              processedUpdateIds: cloneJson(current.processedUpdateIds || []),
+              deadLetterUpdates: cloneJson(current.deadLetterUpdates || [])
+            });
+          }
+        } catch (error) {
+          userIds.forEach((id) => dirtyUserIds.add(id));
+          if (writeQueue) queueDirty = true;
+          if (writeGlobal) globalDirty = true;
+          throw error;
+        }
+      }
+
+      const current = load();
+      current.storageMeta = {
+        driver: 'supabase',
+        version: 1,
+        pendingRemoteSync: false,
+        lastRemoteSyncAt: Date.now()
+      };
+      saveLocalOnly();
+      return true;
+    })().finally(() => {
+      remoteFlushPromise = null;
+    });
+    return remoteFlushPromise;
   }
 
   function queueUserKey(update, updateId) {
@@ -378,6 +576,7 @@ function createEncryptedStore(options = {}) {
         if (!Number.isFinite(Number(item.createdAt))) item.createdAt = Number(chat.createdAt) || Date.now();
       });
     }
+    dirtyUserIds.add(id);
     return user;
   }
 
@@ -592,5 +791,21 @@ function createEncryptedStore(options = {}) {
     createPromoCode,
     disablePromoCode,
     listPromoCodes,
-    redeemPromoCode
+    redeemPromoCode,
+    initialize: initializeStorage,
+    flush: flushStorage,
+    isRemote: !!remoteStorage,
+    exportState: () => cloneJson(load()),
+    replaceState(next) {
+      if (!next || next.version !== 1 || !next.users || typeof next.users !== 'object' ||
+          Array.isArray(next.users)) {
+        throw new TypeError('Invalid TG Nexus storage state.');
+      }
+      state = cloneJson(next);
+      for (const userId of Object.keys(state.users)) dirtyUserIds.add(userId);
+      queueDirty = true;
+      globalDirty = true;
+      save();
+      return true;
+    }
   };

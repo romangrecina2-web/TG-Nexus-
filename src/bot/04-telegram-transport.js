@@ -17,7 +17,11 @@ function createBotChat(options = {}) {
     encryptionKey: options.encryptionKey || process.env.BOT_DATA_ENCRYPTION_KEY,
     dataDir: options.dataDir || process.env.DATA_DIR,
     defaultModel,
-    apiBaseUrl
+    apiBaseUrl,
+    storageDriver: options.storageDriver || process.env.STORAGE_DRIVER,
+    supabaseUrl: options.supabaseUrl || process.env.SUPABASE_URL,
+    supabaseServiceRoleKey: options.supabaseServiceRoleKey || process.env.SUPABASE_SERVICE_ROLE_KEY,
+    storageFetchImpl: options.storageFetchImpl
   });
   const updateContext = new AsyncLocalStorage();
   let telegramTopicsEnabled = options.telegramTopicsEnabled === true;
