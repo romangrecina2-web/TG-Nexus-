@@ -32,6 +32,7 @@ function createEncryptedStore(options = {}) {
   let remotePrimaryReady = false;
   let pendingJournal = null;
   let remoteInitPromise = null;
+  const userProxyCache = new WeakMap();
   const allowEmptyBootstrap = options.allowEmptyBootstrap === true ||
     String(process.env.SUPABASE_ALLOW_EMPTY_BOOTSTRAP || '').trim().toLowerCase() === 'true';
   let remoteFlushPromise = null;
@@ -804,6 +805,41 @@ function createEncryptedStore(options = {}) {
     };
   }
 
+
+  function wrapUserForRemotePrimary(userId, value) {
+    if (!remotePrimaryReady || !value || typeof value !== 'object') return value;
+    const array = Array.isArray(value);
+    const prototype = Object.getPrototypeOf(value);
+    if (!array && prototype !== Object.prototype && prototype !== null) return value;
+    const cached = userProxyCache.get(value);
+    if (cached) return cached;
+    const proxy = new Proxy(value, {
+      get(target, property, receiver) {
+        return wrapUserForRemotePrimary(userId, Reflect.get(target, property, receiver));
+      },
+      set(target, property, nextValue) {
+        const previous = Reflect.get(target, property, target);
+        const changed = !Object.is(previous, nextValue);
+        const saved = Reflect.set(target, property, nextValue, target);
+        if (saved && changed) dirtyUserIds.add(String(userId));
+        return saved;
+      },
+      deleteProperty(target, property) {
+        const existed = Object.prototype.hasOwnProperty.call(target, property);
+        const deleted = Reflect.deleteProperty(target, property);
+        if (deleted && existed) dirtyUserIds.add(String(userId));
+        return deleted;
+      },
+      defineProperty(target, property, descriptor) {
+        const defined = Reflect.defineProperty(target, property, descriptor);
+        if (defined) dirtyUserIds.add(String(userId));
+        return defined;
+      }
+    });
+    userProxyCache.set(value, proxy);
+    return proxy;
+  }
+
   function getUser(userId) {
     const current = load();
     const id = String(userId);
@@ -856,7 +892,7 @@ function createEncryptedStore(options = {}) {
       });
     }
     dirtyUserIds.add(id);
-    return user;
+    return remotePrimaryReady ? wrapUserForRemotePrimary(id, user) : user;
   }
 
 

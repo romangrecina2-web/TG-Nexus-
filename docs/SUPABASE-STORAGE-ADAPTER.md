@@ -6,6 +6,10 @@ The relational adapter is implemented behind an explicit feature flag. The defau
 
 The existing encrypted file store remains available as the local journal, migration source and recovery copy. In Supabase mode it is written before remote synchronization. The server only accepts startup after the Supabase snapshot has been read or the initial local-to-Supabase transfer has completed.
 
+**Experimental remote-primary mode:** set `SUPABASE_REMOTE_PRIMARY=true` together with `STORAGE_DRIVER=supabase` only after a verified off-site backup and restore rehearsal. The first startup imports the existing encrypted local snapshot and verifies that Supabase contains data, then writes an encrypted project-bound marker. After that, the full local snapshot and its `.bak` are retained as recovery copies and are no longer rewritten for every save. New changes go to an AES-256-GCM encrypted `.pending` journal, flushed to Supabase before the relevant webhook/API acknowledgement. The journal is removed only after all corresponding RPC writes succeed. A restart replays the journal before starting the bot.
+
+The marker blocks local-only/dual-write fallback and startup fails closed if the marked Supabase database is empty or the marker belongs to another project. A pending journal without a marker also blocks startup. The initial remote-primary import must result in a non-empty Supabase snapshot; an empty bootstrap stays in dual-write mode. The journal has its own 50 MiB bound. Nested user objects are tracked through mutation proxies so a cached user changed after an intermediate Outbox flush is still journaled. This mode keeps the old snapshot on disk; it stops rewriting it, but does not reclaim its existing disk space. It is experimental and is not enabled in Render.
+
 **Current v1 limitation:** `STORAGE_DRIVER=supabase` is a dual-write mode, not remote-primary. Every save still rewrites the full encrypted local snapshot and remains subject to the 50 MiB `MAX_STORED_BYTES` limit. It therefore does not yet reduce Render disk usage or remove the local-file dependency. Do not treat this version as the final replacement for local storage.
 
 ## Configuration

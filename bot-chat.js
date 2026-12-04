@@ -69,10 +69,23 @@ function createEncryptedStore(options = {}) {
   const dataDir = path.resolve(options.dataDir || path.join(__dirname, 'data'));
   const filePath = path.join(dataDir, 'telegram-bot-store.enc');
   const backupPath = filePath + '.bak';
+  const pendingPath = filePath + '.pending';
+  const primaryMarkerPath = filePath + '.supabase-primary';
   const fsApi = options.fs || fs;
   let state = null;
   let recoveredFromBackup = false;
   const storageDriver = String(options.storageDriver || process.env.STORAGE_DRIVER || 'local').trim().toLowerCase();
+  if (!['local', 'supabase'].includes(storageDriver)) throw new Error('STORAGE_DRIVER must be either local or supabase.');
+  const remotePrimaryValue = options.remotePrimary !== undefined
+    ? options.remotePrimary === true
+    : String(process.env.SUPABASE_REMOTE_PRIMARY || '').trim().toLowerCase() === 'true';
+  if (remotePrimaryValue && storageDriver !== 'supabase') {
+    throw new Error('SUPABASE_REMOTE_PRIMARY requires STORAGE_DRIVER=supabase.');
+  }
+  const supabaseUrl = String(options.supabaseUrl || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supabaseProjectHash = supabaseUrl
+    ? crypto.createHash('sha256').update(supabaseUrl).digest('hex')
+    : '';
   const remoteStorage = storageDriver === 'supabase' ? createSupabaseRelationalStorage({
     url: options.supabaseUrl || process.env.SUPABASE_URL,
     serviceRoleKey: options.supabaseServiceRoleKey || process.env.SUPABASE_SERVICE_ROLE_KEY,
@@ -82,7 +95,10 @@ function createEncryptedStore(options = {}) {
     defaultModel: options.defaultModel
   }) : null;
   let remoteInitialized = false;
+  let remotePrimaryReady = false;
+  let pendingJournal = null;
   let remoteInitPromise = null;
+  const userProxyCache = new WeakMap();
   const allowEmptyBootstrap = options.allowEmptyBootstrap === true ||
     String(process.env.SUPABASE_ALLOW_EMPTY_BOOTSTRAP || '').trim().toLowerCase() === 'true';
   let remoteFlushPromise = null;
@@ -113,6 +129,208 @@ function createEncryptedStore(options = {}) {
   function cloneJson(value) {
     return JSON.parse(JSON.stringify(value));
   }
+
+  function syncDirectory(directory) {
+    try {
+      const dirFd = fsApi.openSync(directory, 'r');
+      try { fsApi.fsyncSync(dirFd); } finally { fsApi.closeSync(dirFd); }
+    } catch {}
+  }
+
+  function atomicWriteText(targetPath, content) {
+    fsApi.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
+    try { fsApi.chmodSync(path.dirname(targetPath), 0o700); } catch {}
+    const tempPath = targetPath + '.' + process.pid + '.' + crypto.randomBytes(6).toString('hex') + '.tmp';
+    try {
+      fsApi.writeFileSync(tempPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      const fileFd = fsApi.openSync(tempPath, 'r');
+      try { fsApi.fsyncSync(fileFd); } finally { fsApi.closeSync(fileFd); }
+      fsApi.renameSync(tempPath, targetPath);
+      try { fsApi.chmodSync(targetPath, 0o600); } catch {}
+      syncDirectory(path.dirname(targetPath));
+    } finally {
+      try { if (fsApi.existsSync(tempPath)) fsApi.unlinkSync(tempPath); } catch {}
+    }
+  }
+
+  function writeEncryptedJsonFile(targetPath, value) {
+    if (!encryptionKey) throw new Error('Encrypted storage is not configured.');
+    const plain = Buffer.from(JSON.stringify(value), 'utf8');
+    if (plain.length > MAX_STORED_BYTES) throw new Error('The pending Supabase journal exceeds the supported size.');
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey, iv);
+    const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+    const packed = JSON.stringify({
+      version: 1,
+      iv: iv.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'),
+      data: encrypted.toString('base64')
+    });
+    if (Buffer.byteLength(packed, 'utf8') > MAX_STORED_BYTES * 2) {
+      throw new Error('The encrypted Supabase journal exceeds the supported size.');
+    }
+    atomicWriteText(targetPath, packed);
+  }
+
+  function readEncryptedJsonFile(sourcePath, label) {
+    if (!encryptionKey) throw new Error('Encrypted storage is not configured.');
+    const packedText = fsApi.readFileSync(sourcePath, 'utf8');
+    if (Buffer.byteLength(packedText, 'utf8') > MAX_STORED_BYTES * 2) throw new Error(label + ' exceeds the supported size.');
+    const packed = JSON.parse(packedText);
+    if (!packed || packed.version !== 1 || !packed.iv || !packed.tag || !packed.data) {
+      throw new Error(label + ' has an invalid encrypted format.');
+    }
+    const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey, Buffer.from(packed.iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(packed.tag, 'base64'));
+    const plain = Buffer.concat([
+      decipher.update(Buffer.from(packed.data, 'base64')),
+      decipher.final()
+    ]).toString('utf8');
+    return JSON.parse(plain);
+  }
+
+  function readRemotePrimaryMarker() {
+    if (!fsApi.existsSync(primaryMarkerPath)) return null;
+    const marker = readEncryptedJsonFile(primaryMarkerPath, 'Supabase primary marker');
+    if (!marker || marker.version !== 1 || marker.driver !== 'supabase' ||
+        !supabaseProjectHash || marker.projectHash !== supabaseProjectHash) {
+      throw new Error('The Supabase primary marker is invalid or belongs to another project. Startup was stopped.');
+    }
+    return marker;
+  }
+
+  function writeRemotePrimaryMarker() {
+    writeEncryptedJsonFile(primaryMarkerPath, {
+      version: 1,
+      driver: 'supabase',
+      projectHash: supabaseProjectHash,
+      initializedAt: Date.now()
+    });
+  }
+
+  function emptyPendingJournal() {
+    return { version: 1, generation: 0, users: {}, queue: null, global: null };
+  }
+
+  function validatePendingJournal(journal) {
+    if (!journal || journal.version !== 1 || !Number.isSafeInteger(journal.generation) ||
+        journal.generation < 0 || !journal.users || typeof journal.users !== 'object' ||
+        Array.isArray(journal.users) ||
+        (journal.queue !== null && (!journal.queue || typeof journal.queue !== 'object' ||
+          !Array.isArray(journal.queue.queue) || !Array.isArray(journal.queue.processedUpdateIds) ||
+          !Array.isArray(journal.queue.deadLetterUpdates))) ||
+        (journal.global !== null && (!journal.global || typeof journal.global !== 'object' ||
+          !journal.global.promocodes || typeof journal.global.promocodes !== 'object' ||
+          Array.isArray(journal.global.promocodes) || !Array.isArray(journal.global.adminLogs)))) {
+      throw new Error('The encrypted Supabase pending journal is invalid. Startup was stopped to avoid data loss.');
+    }
+    return journal;
+  }
+
+  function readPendingJournal() {
+    if (!fsApi.existsSync(pendingPath)) return null;
+    return validatePendingJournal(readEncryptedJsonFile(pendingPath, 'Supabase pending journal'));
+  }
+
+  function hasPendingJournalWork(journal) {
+    return !!journal && (
+      Object.keys(journal.users || {}).length > 0 ||
+      journal.queue !== null ||
+      journal.global !== null
+    );
+  }
+
+  function removePendingJournal() {
+    try {
+      if (fsApi.existsSync(pendingPath)) fsApi.unlinkSync(pendingPath);
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') throw error;
+    }
+    syncDirectory(dataDir);
+  }
+
+  function persistPendingChanges(current) {
+    if (!(dirtyUserIds.size > 0 || queueDirty || globalDirty)) return;
+    const next = pendingJournal ? cloneJson(pendingJournal) : emptyPendingJournal();
+    for (const id of dirtyUserIds) {
+      const user = current.users && current.users[id];
+      if (user) next.users[id] = cloneJson(user);
+    }
+    if (queueDirty) {
+      next.queue = {
+        queue: cloneJson(current.queue || []),
+        processedUpdateIds: cloneJson(current.processedUpdateIds || []),
+        deadLetterUpdates: cloneJson(current.deadLetterUpdates || [])
+      };
+    }
+    if (globalDirty) {
+      next.global = {
+        promocodes: cloneJson(current.promocodes || {}),
+        adminLogs: cloneJson(current.adminLogs || [])
+      };
+    }
+    next.generation += 1;
+    writeEncryptedJsonFile(pendingPath, next);
+    pendingJournal = next;
+    dirtyUserIds.clear();
+    queueDirty = false;
+    globalDirty = false;
+  }
+
+  function applyPendingJournal(current, journal) {
+    if (!journal) return current;
+    for (const [id, user] of Object.entries(journal.users || {})) current.users[id] = cloneJson(user);
+    if (journal.queue) {
+      current.queue = cloneJson(journal.queue.queue);
+      current.processedUpdateIds = cloneJson(journal.queue.processedUpdateIds);
+      current.deadLetterUpdates = cloneJson(journal.queue.deadLetterUpdates);
+    }
+    if (journal.global) {
+      current.promocodes = cloneJson(journal.global.promocodes);
+      current.adminLogs = cloneJson(journal.global.adminLogs);
+    }
+    return current;
+  }
+
+  async function activateRemotePrimary() {
+    if (!remotePrimaryValue || remotePrimaryReady) return;
+    const verifiedSnapshot = await remoteStorage.fetchSnapshot();
+    if (!remoteStorage.hasData(verifiedSnapshot)) {
+      throw new Error('Supabase is still empty after migration. Remote-primary mode requires a verified non-empty database; local storage remains canonical.');
+    }
+    writeRemotePrimaryMarker();
+    remotePrimaryReady = true;
+  }
+
+  async function flushRemotePrimary() {
+    if (!remotePrimaryReady) throw new Error('Supabase remote-primary storage has not been initialized.');
+    if (remoteFlushPromise) return remoteFlushPromise;
+    remoteFlushPromise = (async () => {
+      persistPendingChanges(load());
+      while (hasPendingJournalWork(pendingJournal)) {
+        const batch = cloneJson(pendingJournal);
+        if (batch.global) await remoteStorage.syncGlobal(batch.global);
+        for (const [userId, user] of Object.entries(batch.users || {})) {
+          await remoteStorage.syncUser(userId, user);
+        }
+        if (batch.queue) await remoteStorage.syncQueue(batch.queue);
+        if (pendingJournal && pendingJournal.generation === batch.generation) {
+          removePendingJournal();
+          pendingJournal = null;
+        }
+      }
+      const current = load();
+      current.storageMeta = {
+        driver: 'supabase',
+        version: 1,
+        pendingRemoteSync: false,
+        lastRemoteSyncAt: Date.now()
+      };
+      return true;
+    })().finally(() => { remoteFlushPromise = null; });
+    return remoteFlushPromise;
+  }
+
 
   function decodeStoreFile(sourcePath) {
     const packedText = fsApi.readFileSync(sourcePath, 'utf8');
@@ -175,6 +393,21 @@ function createEncryptedStore(options = {}) {
     return state;
   }
 
+
+  function trackRemoteChanges(current) {
+    if (!remoteStorage || !remoteInitialized || suppressRemoteTracking) return;
+    const nextQueueFingerprint = queueFingerprint(current);
+    const nextGlobalFingerprint = globalFingerprint(current);
+    if (nextQueueFingerprint !== lastQueueFingerprint) {
+      queueDirty = true;
+      lastQueueFingerprint = nextQueueFingerprint;
+    }
+    if (nextGlobalFingerprint !== lastGlobalFingerprint) {
+      globalDirty = true;
+      lastGlobalFingerprint = nextGlobalFingerprint;
+    }
+  }
+
   function save() {
     const current = load();
     if (remoteStorage && remoteInitialized && !suppressRemoteTracking) {
@@ -184,6 +417,11 @@ function createEncryptedStore(options = {}) {
         pendingRemoteSync: true,
         lastRemoteSyncAt: Number(current.storageMeta && current.storageMeta.lastRemoteSyncAt) || 0
       };
+    }
+    if (remotePrimaryReady && !suppressRemoteTracking) {
+      trackRemoteChanges(current);
+      persistPendingChanges(current);
+      return true;
     }
     const plain = Buffer.from(JSON.stringify(current), 'utf8');
     if (plain.length > MAX_STORED_BYTES) throw new Error('Encrypted storage is full.');
@@ -221,31 +459,59 @@ function createEncryptedStore(options = {}) {
       try { if (fsApi.existsSync(tempPath)) fsApi.unlinkSync(tempPath); } catch {}
     }
 
-    if (remoteStorage && remoteInitialized && !suppressRemoteTracking) {
-      const nextQueueFingerprint = queueFingerprint(current);
-      const nextGlobalFingerprint = globalFingerprint(current);
-      if (nextQueueFingerprint !== lastQueueFingerprint) {
-        queueDirty = true;
-        lastQueueFingerprint = nextQueueFingerprint;
-      }
-      if (nextGlobalFingerprint !== lastGlobalFingerprint) {
-        globalDirty = true;
-        lastGlobalFingerprint = nextGlobalFingerprint;
-      }
-    }
+    trackRemoteChanges(current);
+    return true;
   }
 
   function saveLocalOnly() {
+    if (remotePrimaryReady) return true;
     suppressRemoteTracking = true;
     try { save(); } finally { suppressRemoteTracking = false; }
+    return true;
   }
 
   async function initializeStorage() {
-    if (!remoteStorage) return load();
+    if (!remoteStorage) {
+      if (readRemotePrimaryMarker()) {
+        throw new Error('Supabase is marked as the primary store. Configure STORAGE_DRIVER=supabase and SUPABASE_REMOTE_PRIMARY=true.');
+      }
+      return load();
+    }
     if (remoteInitialized) return load();
     if (remoteInitPromise) return remoteInitPromise;
 
     remoteInitPromise = (async () => {
+      const primaryMarker = readRemotePrimaryMarker();
+      if (primaryMarker && !remotePrimaryValue) {
+        throw new Error('Supabase is marked as the primary store. Set SUPABASE_REMOTE_PRIMARY=true; local fallback is blocked.');
+      }
+
+      if (primaryMarker) {
+        const remoteSnapshot = await remoteStorage.fetchSnapshot();
+        if (!remoteStorage.hasData(remoteSnapshot)) {
+          throw new Error('Supabase primary marker exists but the database is empty. Refusing to restore stale local data.');
+        }
+        state = remoteStorage.fromSnapshot(remoteSnapshot);
+        state.storageMeta = {
+          driver: 'supabase',
+          version: 1,
+          pendingRemoteSync: false,
+          lastRemoteSyncAt: Date.now()
+        };
+        remoteInitialized = true;
+        remotePrimaryReady = true;
+        pendingJournal = readPendingJournal();
+        applyPendingJournal(state, pendingJournal);
+        lastQueueFingerprint = queueFingerprint(state);
+        lastGlobalFingerprint = globalFingerprint(state);
+        await flushRemotePrimary();
+        return state;
+      }
+
+      if (fsApi.existsSync(pendingPath)) {
+        throw new Error('A Supabase pending journal exists without its primary marker. Startup was stopped for manual recovery.');
+      }
+
       const local = load();
       const localHasData = hasLocalData(local);
       const remoteSnapshot = await remoteStorage.fetchSnapshot();
@@ -267,6 +533,7 @@ function createEncryptedStore(options = {}) {
           lastQueueFingerprint = queueFingerprint(local);
           lastGlobalFingerprint = globalFingerprint(local);
           await flushStorage();
+          await activateRemotePrimary();
           return state;
         }
 
@@ -279,7 +546,8 @@ function createEncryptedStore(options = {}) {
         };
         lastQueueFingerprint = queueFingerprint(state);
         lastGlobalFingerprint = globalFingerprint(state);
-        saveLocalOnly();
+        if (!remotePrimaryValue) saveLocalOnly();
+        await activateRemotePrimary();
         return state;
       }
 
@@ -308,7 +576,8 @@ function createEncryptedStore(options = {}) {
       };
       lastQueueFingerprint = queueFingerprint(state);
       lastGlobalFingerprint = globalFingerprint(state);
-      saveLocalOnly();
+      if (!remotePrimaryValue) saveLocalOnly();
+      await activateRemotePrimary();
       return state;
     })();
 
@@ -321,6 +590,7 @@ function createEncryptedStore(options = {}) {
 
   async function flushStorage() {
     if (!remoteStorage) return true;
+    if (remotePrimaryReady) return flushRemotePrimary();
     if (!remoteInitialized) {
       throw new Error('Supabase storage has not been initialized.');
     }
@@ -373,7 +643,7 @@ function createEncryptedStore(options = {}) {
         pendingRemoteSync: false,
         lastRemoteSyncAt: Date.now()
       };
-      saveLocalOnly();
+      if (!remotePrimaryValue) saveLocalOnly();
       return true;
     })().finally(() => {
       remoteFlushPromise = null;
@@ -601,6 +871,41 @@ function createEncryptedStore(options = {}) {
     };
   }
 
+
+  function wrapUserForRemotePrimary(userId, value) {
+    if (!remotePrimaryReady || !value || typeof value !== 'object') return value;
+    const array = Array.isArray(value);
+    const prototype = Object.getPrototypeOf(value);
+    if (!array && prototype !== Object.prototype && prototype !== null) return value;
+    const cached = userProxyCache.get(value);
+    if (cached) return cached;
+    const proxy = new Proxy(value, {
+      get(target, property, receiver) {
+        return wrapUserForRemotePrimary(userId, Reflect.get(target, property, receiver));
+      },
+      set(target, property, nextValue) {
+        const previous = Reflect.get(target, property, target);
+        const changed = !Object.is(previous, nextValue);
+        const saved = Reflect.set(target, property, nextValue, target);
+        if (saved && changed) dirtyUserIds.add(String(userId));
+        return saved;
+      },
+      deleteProperty(target, property) {
+        const existed = Object.prototype.hasOwnProperty.call(target, property);
+        const deleted = Reflect.deleteProperty(target, property);
+        if (deleted && existed) dirtyUserIds.add(String(userId));
+        return deleted;
+      },
+      defineProperty(target, property, descriptor) {
+        const defined = Reflect.defineProperty(target, property, descriptor);
+        if (defined) dirtyUserIds.add(String(userId));
+        return defined;
+      }
+    });
+    userProxyCache.set(value, proxy);
+    return proxy;
+  }
+
   function getUser(userId) {
     const current = load();
     const id = String(userId);
@@ -653,7 +958,7 @@ function createEncryptedStore(options = {}) {
       });
     }
     dirtyUserIds.add(id);
-    return user;
+    return remotePrimaryReady ? wrapUserForRemotePrimary(id, user) : user;
   }
 
 
@@ -871,6 +1176,8 @@ function createEncryptedStore(options = {}) {
     initialize: initializeStorage,
     flush: flushStorage,
     isRemote: !!remoteStorage,
+    isRemotePrimary: remotePrimaryValue,
+    isRemotePrimaryActive: () => remotePrimaryReady,
     exportState: () => cloneJson(load()),
     replaceState(next) {
       if (!next || next.version !== 1 || !next.users || typeof next.users !== 'object' ||

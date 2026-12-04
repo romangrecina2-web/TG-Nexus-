@@ -366,6 +366,104 @@ test('empty Supabase bootstrap fails closed when the local encrypted snapshot is
   }
 });
 
+
+test('Supabase remote-primary mode preserves the local recovery snapshot and replays an encrypted pending journal', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-nexus-supabase-primary-'));
+  const dataDir = path.join(root, 'data');
+  const userId = '77001001';
+  const localStore = createEncryptedStore({ encryptionKey: ENCRYPTION_KEY, dataDir });
+  const localUser = localStore.getUser(userId);
+  localUser.apiKey = 'local-provider-secret-for-primary-test';
+  localUser.settings = { initialValue: 'imported-from-local' };
+  localStore.save();
+  const originalSnapshot = fs.readFileSync(localStore.filePath, 'utf8');
+  const fake = createFakeSupabase();
+  let failUserWrites = false;
+  const fetchImpl = async (url, request) => {
+    if (failUserWrites && String(url).endsWith('/tn_sync_user_snapshot')) {
+      return new Response('{"message":"temporary test outage"}', {
+        status: 503,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    return fake.fetchImpl(url, request);
+  };
+  const options = {
+    encryptionKey: ENCRYPTION_KEY,
+    storageDriver: 'supabase',
+    remotePrimary: true,
+    supabaseUrl: PROJECT_URL,
+    supabaseServiceRoleKey: SERVICE_KEY,
+    dataDir,
+    storageFetchImpl: fetchImpl
+  };
+
+  try {
+    const primary = createEncryptedStore(options);
+    await primary.initialize();
+    assert.equal(primary.isRemotePrimary, true);
+    assert.equal(primary.isRemotePrimaryActive(), true);
+    assert.equal(fs.existsSync(primary.filePath + '.supabase-primary'), true);
+    assert.equal(fs.readFileSync(primary.filePath, 'utf8'), originalSnapshot);
+
+    const changedUser = primary.getUser(userId);
+    changedUser.settings.afterPrimary = 'journal-only-change';
+    primary.save();
+
+    const journalPath = primary.filePath + '.pending';
+    assert.equal(fs.existsSync(journalPath), true);
+    const encryptedJournal = fs.readFileSync(journalPath, 'utf8');
+    assert.equal(encryptedJournal.includes('journal-only-change'), false);
+    assert.equal(fs.readFileSync(primary.filePath, 'utf8'), originalSnapshot);
+
+    failUserWrites = true;
+    await assert.rejects(primary.flush(), /503/);
+    assert.equal(fs.existsSync(journalPath), true);
+    assert.equal(fs.readFileSync(primary.filePath, 'utf8'), originalSnapshot);
+
+    failUserWrites = false;
+    const restarted = createEncryptedStore(options);
+    await restarted.initialize();
+    assert.equal(restarted.isRemotePrimaryActive(), true);
+    assert.equal(fs.existsSync(journalPath), false);
+    assert.equal(restarted.exportState().users[userId].settings.afterPrimary, 'journal-only-change');
+    assert.equal(fs.readFileSync(restarted.filePath, 'utf8'), originalSnapshot);
+
+    const remoteState = fake.createStorage().fromSnapshot(fake.state);
+    assert.equal(remoteState.users[userId].settings.afterPrimary, 'journal-only-change');
+
+    const cachedUser = restarted.getUser(userId);
+    await restarted.flush();
+    cachedUser.settings.changedAfterIntermediateFlush = 'proxy-tracked';
+    restarted.save();
+    assert.equal(fs.existsSync(journalPath), true);
+    await restarted.flush();
+    const afterCachedMutation = fake.createStorage().fromSnapshot(fake.state);
+    assert.equal(afterCachedMutation.users[userId].settings.changedAfterIntermediateFlush, 'proxy-tracked');
+
+    const localFallback = createEncryptedStore({
+      encryptionKey: ENCRYPTION_KEY,
+      dataDir,
+      supabaseUrl: PROJECT_URL
+    });
+    await assert.rejects(localFallback.initialize(), /Supabase is marked as the primary store/);
+
+    for (const key of Object.keys(fake.state)) fake.state[key] = [];
+    const emptyRemote = createEncryptedStore(options);
+    await assert.rejects(emptyRemote.initialize(), /database is empty/i);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Supabase remote-primary mode requires the remote storage driver', () => {
+  assert.throws(() => createEncryptedStore({
+    encryptionKey: ENCRYPTION_KEY,
+    storageDriver: 'local',
+    remotePrimary: true
+  }), /requires STORAGE_DRIVER=supabase/);
+});
+
 test('Supabase RPC requests use the server-side service key and fail safely on authorization errors', async () => {
   const calls = [];
   const storage = createSupabaseRelationalStorage({
