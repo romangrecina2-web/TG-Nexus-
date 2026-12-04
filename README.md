@@ -33,7 +33,7 @@ TG Nexus — AI-бот для Telegram с поддержкой нескольк�
 
 ## GitHub-коннектор (первый коннектор)
 
-TG Nexus использует официальный удалённый GitHub MCP Server: `https://api.githubcopilot.com/mcp/ (header X-MCP-Toolsets selects toolsets; X-MCP-Readonly enforces read-only mode)`. Первый выпуск работает только на чтение: код, коммиты, Issues и Pull Requests. Запись, создание веток, коммиты, PR и удаление данных отключены.
+TG Nexus использует официальный удалённый GitHub MCP Server: `https://api.githubcopilot.com/mcp/` (read-only mode is enforced with the `X-MCP-Readonly` header; `X-MCP-Toolsets` selects the toolsets). Первый выпуск работает только на чтение: код, коммиты, Issues и Pull Requests. Запись, создание веток, коммиты, PR и удаление данных отключены.
 
 ### Однократная настройка GitHub App
 
@@ -45,7 +45,7 @@ TG Nexus использует официальный удалённый GitHub M
 6. После деплоя отправьте боту `/connectors`, нажмите «Подключить GitHub», пройдите авторизацию, установите GitHub App только на нужный репозиторий и выберите его в боте.
 7. Отдельно нажмите «Разрешить ИИ доступ». В любой момент доступ можно выключить или отключить GitHub в TG Nexus.
 
-GitHub App выдаёт короткоживущий installation token, ограниченный выбранным репозиторием и разрешениями только на чтение. Серверный private key и OAuth-токены хранятся только в зашифрованном backend-хранилище. Модель получает описания инструментов и результаты вызовов, но не токены.
+GitHub App — общая регистрация приложения TG Nexus, а не общий GitHub-аккаунт. Каждый пользователь Telegram отдельно проходит OAuth под собственным GitHub-аккаунтом; его OAuth-токены, установка приложения и выбранный репозиторий сохраняются в его отдельной зашифрованной записи. Аккаунт администратора не используется вместо аккаунтов пользователей. GitHub App выдаёт короткоживущий installation token, ограниченный одним выбранным этим пользователем репозиторием и разрешениями только на чтение. Серверный private key и OAuth-токены не передаются модели.
 
 GitHub-коннектор управляется через Telegram. Mini App для него не требуется. Подключение GitHub App и разрешение ИИ читать репозиторий — отдельные действия.
 
@@ -55,7 +55,7 @@ GitHub-коннектор управляется через Telegram. Mini App �
 
 В Telegram-каталоге доступны профили OpenAI, OpenRouter, Anthropic Claude, Google Gemini, xAI Grok, Mistral AI, DeepSeek, Alibaba Qwen / DashScope, Groq, Cerebras, Together AI, Fireworks AI, DeepInfra, SiliconFlow, NVIDIA NIM, Perplexity, Hugging Face Inference, Novita AI, SambaNova, Hyperbolic, Upstage Solar, Z.ai GLM, Moonshot AI / Kimi, MiniMax, AI21 Labs, Cohere Compatibility API, Vercel AI Gateway, Clarifai, Nebius AI Studio и Tencent Hunyuan.
 
-Провайдер выбирается через /provider или панель /settings. Для него задаются endpoint, тип авторизации и API-ключ. Большинство профилей используют OpenAI-совместимый Chat Completions API; Anthropic использует Messages API. Если каталог моделей недоступен, ID модели можно указать вручную. Наличие профиля не создаёт аккаунт и не выдаёт API-ключ.
+Провайдер выбирается через /provider или панель /settings. Для него задаются endpoint, тип авторизации и API-ключ. Большинство профилей используют OpenAI-совместимый Chat Completions API; Anthropic использует Messages API. Обычные ответы ИИ теперь передаются в Telegram потоково: одно сообщение постепенно заполняется текстом, а после завершения сохраняет кнопку перегенерации. Поддержка потоковых ответов нормализует OpenAI Chat Completions, OpenAI Responses и Anthropic Messages; вызовы инструментов собираются целиком до их выполнения. Если каталог моделей недоступен, ID модели можно указать вручную. Наличие профиля не создаёт аккаунт и не выдаёт API-ключ.
 
 ## Настройки и веб-поиск
 

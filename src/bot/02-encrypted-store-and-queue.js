@@ -341,6 +341,7 @@ function createEncryptedStore(options = {}) {
         model: options.defaultModel || DEFAULT_MODEL,
         settings: {},
         activeChatId: null,
+        telegramTopics: { welcome: null, settings: null, chats: {} },
         chats: []
       };
     }
@@ -352,6 +353,14 @@ function createEncryptedStore(options = {}) {
     if (!['bearer', 'key', 'api-key', 'x-api-key'].includes(user.apiAuthType)) user.apiAuthType = 'bearer';
     user.modelsEndpoint = user.modelsEndpoint !== false;
     if (!user.settings || typeof user.settings !== 'object' || Array.isArray(user.settings)) user.settings = {};
+    if (!user.telegramTopics || typeof user.telegramTopics !== 'object' || Array.isArray(user.telegramTopics)) {
+      user.telegramTopics = { welcome: null, settings: null, chats: {} };
+    }
+    if (!user.telegramTopics.chats || typeof user.telegramTopics.chats !== 'object' || Array.isArray(user.telegramTopics.chats)) {
+      user.telegramTopics.chats = {};
+    }
+    if (!Number.isSafeInteger(Number(user.telegramTopics.welcome))) user.telegramTopics.welcome = null;
+    if (!Number.isSafeInteger(Number(user.telegramTopics.settings))) user.telegramTopics.settings = null;
     if (!Array.isArray(user.chats)) user.chats = [];
     if (!user.model && user.modelExplicit !== true) {
       const provider = findProviderByUrl(user.apiBaseUrl);

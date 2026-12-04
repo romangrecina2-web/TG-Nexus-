@@ -1,8 +1,0 @@
-TG Nexus restore point
-Date: 2026-12-03
-Purpose: snapshot before Telegram private-chat Topics integration
-Source branch: main
-Source commit: c75db284ec8fe8b6c447e1e83d72cf94d9cc54ef
-Source commit URL: https://github.com/romangrecina2-web/TG-Nexus-/commit/c75db284ec8fe8b6c447e1e83d72cf94d9cc54ef
-Restore: use the source commit SHA above as the main branch starting point.
-Note: This marker is stored on B2-release without rewriting its existing history.

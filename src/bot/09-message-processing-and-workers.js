@@ -37,8 +37,22 @@
 
   async function handleUserMessage(message, user, text, imageAttachment = null) {
     const t = (uk, en) => uiText(user, uk, en);
-    let chat = activeChat(user);
+    let chat = findChatByTelegramThread(user, message.message_thread_id) || activeChat(user);
     if (!chat) chat = createChat(user, nextChatTitle(user));
+    user.activeChatId = chat.id;
+
+    let chatThreadId = null;
+    try {
+      chatThreadId = await ensureTelegramTopic(message.from.id, 'chat', chat.title, chat.id);
+    } catch (error) {
+      // Keep the existing General-chat behavior if Telegram Topics are unavailable.
+    }
+    if (Number.isSafeInteger(Number(chatThreadId)) && Number(chatThreadId) > 0 &&
+        Number(message.message_thread_id) !== Number(chatThreadId)) {
+      return await withMessageThread(Number(chatThreadId), async () => {
+        await handleUserMessage({ ...message, message_thread_id: Number(chatThreadId) }, user, text, imageAttachment);
+      });
+    }
     if (!user.apiKey) {
       store.save();
       await sendText(message.chat.id, t('API-ключ не налаштовано. Додайте його командою /key [ключ постачальника].', 'API key is not configured. Add it with /key [provider key].'));
@@ -66,7 +80,11 @@
     const indicator = await startGenerationIndicator(message.chat.id);
     let answer;
     try {
-      answer = await requestAssistant(user, chat);
+      answer = await requestAssistant(user, chat, {
+        onDelta: isCodeArtifactRequest(text)
+          ? null
+          : (delta, reset) => indicator.update(delta, reset)
+      });
     } catch (error) {
       const reason = sanitizeProviderError(error && error.message || t('Невідома помилка постачальника.', 'Unknown provider error.'));
       const elapsed = indicator.elapsedSeconds();
@@ -76,14 +94,19 @@
       return;
     }
 
-    await indicator.finish();
     chat.messages.push({ id: crypto.randomUUID(), createdAt: Date.now(), role: 'assistant', content: answer });
     chat.updatedAt = Date.now();
     if (chat.messages.length > MAX_MESSAGES_PER_CHAT) {
       chat.messages.splice(0, chat.messages.length - MAX_MESSAGES_PER_CHAT);
     }
     store.save();
-    await sendAssistantResponse(message.chat.id, answer, text, userMessage.id);
+
+    if (!isCodeArtifactRequest(text) && answer.length <= 3_900) {
+      await indicator.finishRich(buildAssistantRichMessage(answer, userMessage.id));
+    } else {
+      await indicator.finish();
+      await sendAssistantResponse(message.chat.id, answer, text, userMessage.id);
+    }
   }
 
   async function handleRegenerateCallback(query, user, data) {
@@ -139,7 +162,11 @@
           ...targetChat,
           messages: targetChat.messages.slice(0, promptIndex + 1)
         };
-        answer = await requestAssistant(user, requestChat);
+        answer = await requestAssistant(user, requestChat, {
+          onDelta: isCodeArtifactRequest(promptMessage.content)
+            ? null
+            : (delta, reset) => indicator.update(delta, reset)
+        });
       } catch (error) {
         const reason = sanitizeProviderError(error && error.message || 'Неизвестная ошибка провайдера.');
         const elapsed = indicator.elapsedSeconds();
@@ -525,8 +552,21 @@
       if (command === 'add_chat') {
         const title = parsed.args || nextChatTitle(user);
         const chat = createChat(user, title);
+        let chatThreadId = null;
+        try {
+          chatThreadId = await ensureTelegramTopic(message.from.id, 'chat', chat.title, chat.id);
+        } catch {
+          // The internal chat remains usable in General if Telegram cannot create a topic.
+        }
         store.save();
-        await sendText(chatId, 'Создан и выбран чат «' + chat.title + '».');
+        const confirmation = chatThreadId
+          ? 'Создан и выбран чат «' + chat.title + '». Его история будет храниться в этой теме.'
+          : 'Создан и выбран чат «' + chat.title + '». Telegram пока недоступен для создания темы, поэтому используется общий чат.';
+        if (chatThreadId) {
+          await withMessageThread(chatThreadId, () => sendText(chatId, confirmation));
+        } else {
+          await sendText(chatId, confirmation);
+        }
         return true;
       }
       if (command === 'chat_equip') {
@@ -584,6 +624,25 @@
     if (!text && !imageAttachment) return false;
     const parsed = parseCommand(text);
     try {
+      const settingsCommands = new Set([
+        'cancel', 'info', 'version', 'key', 'chat', 'add_chat', 'chat_equip', 'provider',
+        'model', 'test', 'settings', 'connectors', 'pro', 'mypro', 'promocode', 'paysupport',
+        'refund', 'promo_create', 'promo_disable', 'promo_list'
+      ]);
+      if (parsed && settingsCommands.has(parsed.name) && store.enabled) {
+        let settingsThreadId = null;
+        try {
+          const user = store.getUser(message.from.id);
+          const settingsTitle = uiText(user, 'Налаштування', 'Settings');
+          settingsThreadId = await ensureTelegramTopic(message.from.id, 'settings', settingsTitle);
+        } catch {
+          // Keep commands usable in General if topic creation is unavailable.
+        }
+        if (settingsThreadId) {
+          const routedMessage = { ...message, message_thread_id: settingsThreadId };
+          return await withMessageThread(settingsThreadId, () => processMessage(routedMessage, parsed, text, imageAttachment));
+        }
+      }
       return await processMessage(message, parsed, text, imageAttachment);
     } catch (error) {
       if (error && error.telegramDeliveryFailure) throw error;
@@ -602,7 +661,7 @@
           mimeType: entry.mimeType,
           caption: entry.caption,
           contentBase64: entry.contentBase64
-        });
+        }, entry.options || {});
       } else if (entry.kind === 'rich_message') {
         await rawSendTelegramRichMessage(entry.chatId, entry.richMessage, entry.options || {});
       } else {
@@ -635,7 +694,15 @@
       if (outbox.exists) {
         await flushPendingOutbox(job.updateId);
       } else {
-        await updateContext.run({ updateId: job.updateId }, () => workerHandler(job.update));
+        const sourceMessage = job.update && (job.update.message ||
+          (job.update.callback_query && job.update.callback_query.message));
+        const messageThreadId = Number(sourceMessage && sourceMessage.message_thread_id);
+        const context = {
+          updateId: job.updateId,
+          ...(Number.isSafeInteger(messageThreadId) && messageThreadId > 0
+            ? { messageThreadId } : {})
+        };
+        await updateContext.run(context, () => workerHandler(job.update));
         await flushPendingOutbox(job.updateId);
       }
       store.completeUpdate(job.updateId);

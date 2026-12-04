@@ -20,16 +20,42 @@ function createBotChat(options = {}) {
     apiBaseUrl
   });
   const updateContext = new AsyncLocalStorage();
+  let telegramTopicsEnabled = options.telegramTopicsEnabled === true;
+
+  function setTelegramTopicsEnabled(enabled) {
+    telegramTopicsEnabled = enabled === true;
+    return telegramTopicsEnabled;
+  }
+
+  function optionsForCurrentTopic(sendOptions = {}) {
+    const result = { ...sendOptions };
+    const context = updateContext.getStore();
+    const threadId = Number(context && context.messageThreadId);
+    if (Number.isSafeInteger(threadId) && threadId > 0 && result.message_thread_id == null) {
+      result.message_thread_id = threadId;
+    }
+    return result;
+  }
+
+  async function withMessageThread(messageThreadId, callback) {
+    const threadId = Number(messageThreadId);
+    if (!Number.isSafeInteger(threadId) || threadId <= 0 || typeof callback !== 'function') {
+      throw new TypeError('A valid Telegram message thread ID and callback are required.');
+    }
+    const current = updateContext.getStore() || {};
+    return updateContext.run({ ...current, messageThreadId: threadId }, callback);
+  }
 
   async function sendTelegramMessage(chatId, text, sendOptions = {}) {
     const context = updateContext.getStore();
+    const effectiveOptions = optionsForCurrentTopic(sendOptions);
     if (!context || !Number.isSafeInteger(context.updateId)) {
-      return rawSendTelegramMessage(chatId, text, sendOptions);
+      return rawSendTelegramMessage(chatId, text, effectiveOptions);
     }
-    const queued = store.appendOutbox(context.updateId, { chatId, text, options: sendOptions });
+    const queued = store.appendOutbox(context.updateId, { chatId, text, options: effectiveOptions });
     let sent;
     try {
-      sent = await rawSendTelegramMessage(chatId, text, sendOptions);
+      sent = await rawSendTelegramMessage(chatId, text, effectiveOptions);
     } catch (error) {
       // Telegram may reject malformed HTML. The formatter immediately retries as plain text;
       // discard the rejected variant so the worker does not retry invalid markup forever.
@@ -45,18 +71,19 @@ function createBotChat(options = {}) {
 
   async function sendTelegramRichMessage(chatId, richMessage, sendOptions = {}) {
     const context = updateContext.getStore();
+    const effectiveOptions = optionsForCurrentTopic(sendOptions);
     if (!context || !Number.isSafeInteger(context.updateId)) {
-      return rawSendTelegramRichMessage(chatId, richMessage, sendOptions);
+      return rawSendTelegramRichMessage(chatId, richMessage, effectiveOptions);
     }
     const queued = store.appendOutbox(context.updateId, {
       chatId,
       kind: 'rich_message',
       richMessage,
-      options: sendOptions
+      options: effectiveOptions
     });
     let sent;
     try {
-      sent = await rawSendTelegramRichMessage(chatId, richMessage, sendOptions);
+      sent = await rawSendTelegramRichMessage(chatId, richMessage, effectiveOptions);
     } catch (error) {
       error.telegramDeliveryFailure = true;
       throw error;
@@ -171,11 +198,13 @@ function createBotChat(options = {}) {
     });
   }
 
-  async function defaultSendTelegramDocument(chatId, document) {
+  async function defaultSendTelegramDocument(chatId, document, sendOptions = {}) {
     if (!botToken) throw new Error('Telegram bot token is not configured.');
     const bytes = Buffer.from(String(document.contentBase64 || ''), 'base64');
     const form = new FormData();
     form.set('chat_id', String(chatId));
+    const threadId = Number(sendOptions.message_thread_id);
+    if (Number.isSafeInteger(threadId) && threadId > 0) form.set('message_thread_id', String(threadId));
     if (document.caption) form.set('caption', String(document.caption).slice(0, 900));
     form.set('document', new Blob([bytes], { type: document.mimeType || 'text/plain; charset=utf-8' }), document.fileName || 'code.txt');
     const response = await fetchImpl('https://api.telegram.org/bot' + botToken + '/sendDocument', {
@@ -227,11 +256,12 @@ function createBotChat(options = {}) {
       contentBase64: Buffer.from(document.content || '').toString('base64')
     };
     const context = updateContext.getStore();
-    if (!context || !Number.isSafeInteger(context.updateId)) return rawSendTelegramDocument(chatId, packet);
-    const queued = store.appendOutbox(context.updateId, { chatId, kind: 'document', ...packet });
+    const effectiveOptions = optionsForCurrentTopic();
+    if (!context || !Number.isSafeInteger(context.updateId)) return rawSendTelegramDocument(chatId, packet, effectiveOptions);
+    const queued = store.appendOutbox(context.updateId, { chatId, kind: 'document', options: effectiveOptions, ...packet });
     let sent;
     try {
-      sent = await rawSendTelegramDocument(chatId, packet);
+      sent = await rawSendTelegramDocument(chatId, packet, effectiveOptions);
     } catch (error) {
       error.telegramDeliveryFailure = true;
       throw error;
@@ -303,6 +333,9 @@ function createBotChat(options = {}) {
     let stopped = false;
     let editing = false;
     let editInFlight = Promise.resolve();
+    let streamedText = '';
+    let lastRenderedText = '';
+    const previewLimit = 3_800;
 
     const elapsedSeconds = () => Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
     const editStatus = async (text, replyMarkup) => {
@@ -314,18 +347,37 @@ function createBotChat(options = {}) {
         return false;
       }
     };
+    const buildLiveText = () => {
+      const seconds = elapsedSeconds();
+      if (!streamedText) return 'Генерируем ответ... (' + seconds + ' сек.)';
+      const preview = streamedText.slice(0, previewLimit);
+      const continuation = streamedText.length > previewLimit
+        ? '\n\n…Продолжаю генерацию…'
+        : '';
+      return preview + continuation + '\n\n⏳ ' + seconds + ' сек.';
+    };
 
     const timer = setInterval(() => {
       if (stopped || editing || !messageId) return;
+      const liveText = buildLiveText();
+      if (liveText === lastRenderedText) return;
       editing = true;
-      const seconds = elapsedSeconds();
-      editInFlight = editStatus('Генерируем ответ... (' + seconds + ' сек.)')
+      editInFlight = editStatus(liveText)
+        .then((ok) => { if (ok) lastRenderedText = liveText; })
         .finally(() => { editing = false; });
     }, 1_000);
     if (typeof timer.unref === 'function') timer.unref();
 
     return {
       elapsedSeconds,
+      update(delta, reset = false) {
+        if (reset) {
+          streamedText = '';
+          return;
+        }
+        const text = String(delta == null ? '' : delta);
+        if (text) streamedText = (streamedText + text).slice(0, MAX_MESSAGE_LENGTH);
+      },
       async finish(finalText) {
         stopped = true;
         clearInterval(timer);
