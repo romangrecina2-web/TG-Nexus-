@@ -507,6 +507,9 @@ function createEncryptedStore(options = {}) {
       if (readRemotePrimaryMarker()) {
         throw new Error('Supabase is marked as the primary store. Configure STORAGE_DRIVER=supabase and SUPABASE_REMOTE_PRIMARY=true.');
       }
+      if (readRemoteImportMarker()) {
+        throw new Error('A partial Supabase import is in progress. Local-only fallback is blocked; configure Supabase to resume safely.');
+      }
       return load();
     }
     if (remoteInitialized) return load();

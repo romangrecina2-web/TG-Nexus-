@@ -534,6 +534,12 @@ test('Supabase remote-primary resumes a partially completed initial import witho
     assert.equal(fs.readFileSync(firstAttempt.filePath, 'utf8'), originalSnapshot);
     assert.equal(fake.state.users.length, 1, 'the first RPC should have partially populated Supabase');
 
+    const localFallbackDuringImport = createEncryptedStore({
+      encryptionKey: ENCRYPTION_KEY,
+      dataDir
+    });
+    await assert.rejects(localFallbackDuringImport.initialize(), /partial Supabase import is in progress/i);
+
     failQueueWrites = false;
     const retry = createEncryptedStore(options);
     await retry.initialize();
