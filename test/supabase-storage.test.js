@@ -249,7 +249,13 @@ test('relational adapter encrypts user, message, provider, GitHub and queue payl
     }]
   };
   await storage.syncQueue({
-    queue: [pendingUpdate],
+    queue: [pendingUpdate, {
+      ...pendingUpdate,
+      updateId: 1202,
+      update: { update_id: 1202, message: { text: 'later Telegram update' } },
+      createdAt: now + 1000,
+      outbox: []
+    }],
     processedUpdateIds: [1200],
     deadLetterUpdates: [{
       updateId: 1199,
@@ -307,7 +313,9 @@ test('relational adapter encrypts user, message, provider, GitHub and queue payl
   assert.equal(restoredUser.githubOAuthPending.codeVerifier, 'github-pkce-verifier-private');
   assert.equal(restoredUser.pendingStarPayments[0].payload, 'tgnexuspro1_pending');
   assert.equal(restoredUser.pro.payments[0].telegramPaymentChargeId, 'telegram-charge-unique');
+  assert.equal(restoredUser.pro.payments[1].telegramPaymentChargeId, longChargeId);
   assert.equal(restored.queue[0].update.message.text, 'private Telegram update');
+  assert.equal(restored.queue[1].update.message.text, 'later Telegram update');
   assert.equal(restored.queue[0].outbox[0].text, 'private pending Telegram response');
   assert.deepEqual(restored.processedUpdateIds, [1200]);
   assert.equal(restored.deadLetterUpdates[0].updateId, 1199);

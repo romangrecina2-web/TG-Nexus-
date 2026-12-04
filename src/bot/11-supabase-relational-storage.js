@@ -672,6 +672,14 @@ function createSupabaseRelationalStorage(options = {}) {
       redemptionsByUser.get(id).push(row);
     }
 
+    for (const entries of paymentsByUser.values()) {
+      entries.sort((left, right) =>
+        epoch(left.paid_at || left.created_at) - epoch(right.paid_at || right.created_at));
+    }
+    for (const entries of redemptionsByUser.values()) {
+      entries.sort((left, right) => epoch(left.redeemed_at) - epoch(right.redeemed_at));
+    }
+
     for (const row of rows('users')) {
       const id = String(row.telegram_user_id);
       const settingRow = settingsByUser.get(id);
@@ -853,6 +861,11 @@ function createSupabaseRelationalStorage(options = {}) {
         throw new Error('Could not decrypt a queued Telegram update. Check BOT_DATA_ENCRYPTION_KEY.');
       }
     }
+
+    queue.sort((left, right) =>
+      left.createdAt - right.createdAt || left.updateId - right.updateId);
+    deadLetterUpdates.sort((left, right) =>
+      epoch(left.failedAt) - epoch(right.failedAt));
 
     const promocodes = {};
     for (const row of rows('promo_codes')) {
