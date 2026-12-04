@@ -71,6 +71,7 @@ function createEncryptedStore(options = {}) {
   const backupPath = filePath + '.bak';
   const pendingPath = filePath + '.pending';
   const primaryMarkerPath = filePath + '.supabase-primary';
+  const importMarkerPath = filePath + '.supabase-import';
   const fsApi = options.fs || fs;
   let state = null;
   let recoveredFromBackup = false;
@@ -208,6 +209,36 @@ function createEncryptedStore(options = {}) {
     });
   }
 
+
+  function readRemoteImportMarker() {
+    if (!fsApi.existsSync(importMarkerPath)) return null;
+    const marker = readEncryptedJsonFile(importMarkerPath, 'Supabase import marker');
+    if (!marker || marker.version !== 1 || marker.driver !== 'supabase' ||
+        marker.phase !== 'importing' || !supabaseProjectHash || marker.projectHash !== supabaseProjectHash) {
+      throw new Error('The Supabase import marker is invalid or belongs to another project. Startup was stopped.');
+    }
+    return marker;
+  }
+
+  function writeRemoteImportMarker() {
+    writeEncryptedJsonFile(importMarkerPath, {
+      version: 1,
+      driver: 'supabase',
+      phase: 'importing',
+      projectHash: supabaseProjectHash,
+      startedAt: Date.now()
+    });
+  }
+
+  function removeRemoteImportMarker() {
+    try {
+      if (fsApi.existsSync(importMarkerPath)) fsApi.unlinkSync(importMarkerPath);
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') throw error;
+    }
+    syncDirectory(dataDir);
+  }
+
   function emptyPendingJournal() {
     return { version: 1, generation: 0, users: {}, queue: null, global: null };
   }
@@ -300,6 +331,7 @@ function createEncryptedStore(options = {}) {
     }
     writeRemotePrimaryMarker();
     remotePrimaryReady = true;
+    removeRemoteImportMarker();
   }
 
   async function flushRemotePrimary() {
@@ -482,6 +514,7 @@ function createEncryptedStore(options = {}) {
 
     remoteInitPromise = (async () => {
       const primaryMarker = readRemotePrimaryMarker();
+      const importMarker = readRemoteImportMarker();
       if (primaryMarker && !remotePrimaryValue) {
         throw new Error('Supabase is marked as the primary store. Set SUPABASE_REMOTE_PRIMARY=true; local fallback is blocked.');
       }
@@ -505,7 +538,12 @@ function createEncryptedStore(options = {}) {
         lastQueueFingerprint = queueFingerprint(state);
         lastGlobalFingerprint = globalFingerprint(state);
         await flushRemotePrimary();
+        removeRemoteImportMarker();
         return state;
+      }
+
+      if (importMarker && !remotePrimaryValue) {
+        throw new Error('A partial Supabase import is recorded. Set SUPABASE_REMOTE_PRIMARY=true to resume it safely.');
       }
 
       if (fsApi.existsSync(pendingPath)) {
@@ -517,6 +555,22 @@ function createEncryptedStore(options = {}) {
       const remoteSnapshot = await remoteStorage.fetchSnapshot();
       const remoteHasData = remoteStorage.hasData(remoteSnapshot);
 
+      if (importMarker) {
+        if (!localHasData) {
+          throw new Error('A partial Supabase import is recorded but the original local snapshot is missing or empty. Startup was stopped for manual recovery.');
+        }
+        remoteInitialized = true;
+        for (const userId of Object.keys(local.users || {})) dirtyUserIds.add(userId);
+        queueDirty = true;
+        globalDirty = true;
+        lastQueueFingerprint = queueFingerprint(local);
+        lastGlobalFingerprint = globalFingerprint(local);
+        await flushStorage();
+        await activateRemotePrimary();
+        removeRemoteImportMarker();
+        return state;
+      }
+
       if (remoteHasData) {
         if (localHasData && (!local.storageMeta || local.storageMeta.driver !== 'supabase')) {
           throw new Error(
@@ -527,6 +581,7 @@ function createEncryptedStore(options = {}) {
 
         remoteInitialized = true;
         if (localHasData && local.storageMeta.pendingRemoteSync === true) {
+          if (remotePrimaryValue) writeRemoteImportMarker();
           for (const userId of Object.keys(local.users || {})) dirtyUserIds.add(userId);
           queueDirty = true;
           globalDirty = true;
@@ -559,6 +614,7 @@ function createEncryptedStore(options = {}) {
         );
       }
 
+      if (remotePrimaryValue && localHasData) writeRemoteImportMarker();
       remoteInitialized = true;
       if (localHasData) {
         for (const userId of Object.keys(local.users || {})) dirtyUserIds.add(userId);

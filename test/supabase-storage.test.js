@@ -494,6 +494,62 @@ test('Supabase remote-primary mode preserves the local recovery snapshot and rep
   }
 });
 
+
+test('Supabase remote-primary resumes a partially completed initial import without modifying the local source snapshot', async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-nexus-supabase-import-recovery-'));
+  const dataDir = path.join(root, 'data');
+  const userId = '77001002';
+  const local = createEncryptedStore({ encryptionKey: ENCRYPTION_KEY, dataDir });
+  const user = local.getUser(userId);
+  user.apiKey = 'provider-secret-from-original-snapshot';
+  user.settings = { source: 'local' };
+  local.save();
+  const originalSnapshot = fs.readFileSync(local.filePath, 'utf8');
+  const fake = createFakeSupabase();
+  let failQueueWrites = true;
+  const fetchImpl = async (url, request) => {
+    if (failQueueWrites && String(url).endsWith('/tn_sync_queue_snapshot')) {
+      return new Response('{"message":"simulated queue write failure"}', {
+        status: 503,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    return fake.fetchImpl(url, request);
+  };
+  const options = {
+    encryptionKey: ENCRYPTION_KEY,
+    storageDriver: 'supabase',
+    remotePrimary: true,
+    supabaseUrl: PROJECT_URL,
+    supabaseServiceRoleKey: SERVICE_KEY,
+    dataDir,
+    storageFetchImpl: fetchImpl
+  };
+
+  try {
+    const firstAttempt = createEncryptedStore(options);
+    await assert.rejects(firstAttempt.initialize(), /503/);
+    assert.equal(fs.existsSync(firstAttempt.filePath + '.supabase-import'), true);
+    assert.equal(fs.existsSync(firstAttempt.filePath + '.supabase-primary'), false);
+    assert.equal(fs.readFileSync(firstAttempt.filePath, 'utf8'), originalSnapshot);
+    assert.equal(fake.state.users.length, 1, 'the first RPC should have partially populated Supabase');
+
+    failQueueWrites = false;
+    const retry = createEncryptedStore(options);
+    await retry.initialize();
+    assert.equal(retry.isRemotePrimaryActive(), true);
+    assert.equal(fs.existsSync(retry.filePath + '.supabase-import'), false);
+    assert.equal(fs.existsSync(retry.filePath + '.supabase-primary'), true);
+    assert.equal(fs.readFileSync(retry.filePath, 'utf8'), originalSnapshot);
+
+    const restored = fake.createStorage().fromSnapshot(fake.state);
+    assert.equal(restored.users[userId].settings.source, 'local');
+    assert.equal(restored.users[userId].apiKey, 'provider-secret-from-original-snapshot');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('Supabase remote-primary mode requires the remote storage driver', () => {
   assert.throws(() => createEncryptedStore({
     encryptionKey: ENCRYPTION_KEY,
