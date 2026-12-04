@@ -54,12 +54,12 @@ function createFakeSupabase() {
       replace('provider_credentials', p.credential ? [p.credential] : []);
       replace('chats', p.chats);
       replace('messages', p.messages);
-      replace('telegram_topics', p.telegram_topics);
+      replace('telegram_topics', p.telegram_topics.map((row) => ({ ...row, telegram_user_id: body.p_user_id })));
       replace('user_pro_status', [{ telegram_user_id: body.p_user_id, ...p.pro_status }]);
       replace('payments', p.payments);
-      replace('promo_redemptions', p.promo_redemptions);
-      replace('integrations', p.integration ? [p.integration] : []);
-      replace('integration_oauth_sessions', p.oauth_session ? [p.oauth_session] : []);
+      replace('promo_redemptions', p.promo_redemptions.map((row) => ({ ...row, telegram_user_id: body.p_user_id })));
+      replace('integrations', p.integration ? [{ ...p.integration, telegram_user_id: body.p_user_id }] : []);
+      replace('integration_oauth_sessions', p.oauth_session ? [{ ...p.oauth_session, telegram_user_id: body.p_user_id }] : []);
     } else if (method === 'tn_sync_queue_snapshot') {
       state.telegram_updates = body.p_snapshot.updates;
       state.telegram_outbox = body.p_snapshot.outbox;
