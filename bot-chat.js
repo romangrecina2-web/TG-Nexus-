@@ -7125,7 +7125,7 @@ function createSupabaseRelationalStorage(options = {}) {
       },
       settings: {
         telegram_user_id: id,
-        api_provider_id: String(user.apiProviderId || 'custom').slice(0, 80),
+        api_provider_id: String(user.apiProviderId || 'custom').slice(0, 64),
         api_base_url: typeof user.apiBaseUrl === 'string' && user.apiBaseUrl ? user.apiBaseUrl.slice(0, 2_048) : null,
         api_base_url_explicit: user.apiBaseUrlExplicit === true,
         api_protocol: ['openai', 'anthropic', 'responses'].includes(user.apiProtocol) ? user.apiProtocol : 'openai',
@@ -7154,7 +7154,7 @@ function createSupabaseRelationalStorage(options = {}) {
             const sealed = encryptBuffer(Buffer.from(user.apiKey, 'utf8'));
             return {
               telegram_user_id: id,
-              provider_id: String(user.apiProviderId || 'custom').slice(0, 80),
+              provider_id: String(user.apiProviderId || 'custom').slice(0, 64),
               secret_ciphertext: sealed.ciphertext,
               secret_nonce: sealed.nonce,
               secret_auth_tag: sealed.authTag,
@@ -7208,7 +7208,7 @@ function createSupabaseRelationalStorage(options = {}) {
         refund_pending_at: iso(item.refundPendingAt),
         refunded_at: iso(item.refundedAt),
         access_revoked_at: iso(item.accessRevokedAt),
-        refund_status: typeof item.refundStatus === 'string' ? item.refundStatus.slice(0, 80) : null,
+        refund_status: typeof item.refundStatus === 'string' ? item.refundStatus.slice(0, 24) : null,
         metadata: { record: item }
       });
     }
@@ -7285,7 +7285,7 @@ function createSupabaseRelationalStorage(options = {}) {
       updates.push({
         telegram_update_id: updateId,
         telegram_user_id: null,
-        processing_key: String(item.userKey || 'update:' + updateId).slice(0, 120),
+        processing_key: String(item.userKey || 'update:' + updateId).slice(0, 96),
         payload_ciphertext: sealed.ciphertext,
         payload_nonce: sealed.nonce,
         payload_auth_tag: sealed.authTag,
@@ -7296,7 +7296,7 @@ function createSupabaseRelationalStorage(options = {}) {
         locked_at: item.status === 'processing' ? iso(item.startedAt, now) : null,
         locked_by: item.status === 'processing' ? String(options.workerId || 'tg-nexus').slice(0, 120) : null,
         last_error_code: Number.isFinite(Number(item.errorCode ?? item.lastErrorCode)) ? Number(item.errorCode ?? item.lastErrorCode) : null,
-        last_error_name: item.lastErrorName ? String(item.lastErrorName).slice(0, 120) : null,
+        last_error_name: item.lastErrorName ? String(item.lastErrorName).slice(0, 96) : null,
         last_error_at: iso(item.lastFailedAt),
         created_at: iso(item.createdAt, now),
         completed_at: null,
@@ -7350,13 +7350,13 @@ function createSupabaseRelationalStorage(options = {}) {
       const sealed = encryptBuffer(Buffer.from(JSON.stringify(item), 'utf8'));
       updates.push({
         telegram_update_id: updateId, telegram_user_id: null,
-        processing_key: String(item.userKey || 'dead-letter:' + updateId).slice(0, 120),
+        processing_key: String(item.userKey || 'dead-letter:' + updateId).slice(0, 96),
         payload_ciphertext: sealed.ciphertext, payload_nonce: sealed.nonce,
         payload_auth_tag: sealed.authTag, crypto_key_version: sealed.keyVersion,
         status: 'dead_letter', attempts: Math.max(0, Number(item.attempts) || 0),
         next_attempt_at: iso(item.failedAt, now), locked_at: null, locked_by: null,
         last_error_code: Number.isFinite(Number(item.errorCode)) ? Number(item.errorCode) : null,
-        last_error_name: (item.errorName || item.lastErrorName) ? String(item.errorName || item.lastErrorName).slice(0, 120) : null,
+        last_error_name: (item.errorName || item.lastErrorName) ? String(item.errorName || item.lastErrorName).slice(0, 96) : null,
         last_error_at: iso(item.failedAt), created_at: iso(item.failedAt, now),
         completed_at: null, dead_lettered_at: iso(item.failedAt, now)
       });

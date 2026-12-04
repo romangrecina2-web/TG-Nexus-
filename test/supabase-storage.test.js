@@ -128,7 +128,7 @@ test('relational adapter encrypts user, message, provider, GitHub and queue payl
     termsAcceptedVersion: '2026-11',
     termsAcceptedAt: new Date(now - 5_000).toISOString(),
     apiKey: 'provider-secret-value',
-    apiProviderId: 'deepseek',
+    apiProviderId: 'provider-' + 'x'.repeat(100),
     apiBaseUrl: 'https://api.deepseek.com/v1',
     apiBaseUrlExplicit: true,
     apiProtocol: 'openai',
@@ -215,8 +215,11 @@ test('relational adapter encrypts user, message, provider, GitHub and queue payl
   const userCall = fake.calls.find((call) => call.url.endsWith('/tn_sync_user_snapshot'));
   const normalizedPayments = JSON.parse(userCall.request.body).p_snapshot.payments;
   assert.ok(normalizedPayments.every((payment) => payment.invoice_payload.length <= 128));
+  assert.ok(normalizedPayments.every((payment) => !payment.refund_status || payment.refund_status.length <= 24));
   assert.ok(userCall);
-  const userPayload = JSON.stringify(JSON.parse(userCall.request.body).p_snapshot);
+  const userSnapshot = JSON.parse(userCall.request.body).p_snapshot;
+  assert.ok(userSnapshot.settings.api_provider_id.length <= 64);
+  const userPayload = JSON.stringify(userSnapshot);
   for (const secret of [
     'provider-secret-value',
     'private custom system prompt',
@@ -230,7 +233,7 @@ test('relational adapter encrypts user, message, provider, GitHub and queue payl
 
   const pendingUpdate = {
     updateId: 1201,
-    userKey: userId,
+    userKey: 'queue-user-' + 'q'.repeat(200),
     update: { update_id: 1201, message: { text: 'private Telegram update' } },
     status: 'queued',
     attempts: 2,
@@ -253,13 +256,17 @@ test('relational adapter encrypts user, message, provider, GitHub and queue payl
       userKey: userId,
       attempts: 8,
       errorCode: 500,
-      errorName: 'NetworkError',
+      errorName: 'QueueError' + 'e'.repeat(200),
       failedAt: now - 10_000
     }]
   });
 
   const queueCall = fake.calls.find((call) => call.url.endsWith('/tn_sync_queue_snapshot'));
-  const queuePayload = JSON.stringify(JSON.parse(queueCall.request.body).p_snapshot);
+  const queueSnapshot = JSON.parse(queueCall.request.body).p_snapshot;
+  assert.ok(queueSnapshot.updates.every((item) => item.processing_key.length <= 96));
+  assert.ok(queueSnapshot.updates.every((item) => !item.last_error_name || item.last_error_name.length <= 96));
+  assert.ok(queueSnapshot.updates.every((item) => !item.locked_by || item.locked_by.length <= 128));
+  const queuePayload = JSON.stringify(queueSnapshot);
   assert.equal(queuePayload.includes('private Telegram update'), false);
   assert.equal(queuePayload.includes('private pending Telegram response'), false);
   assert.equal(Object.hasOwn(JSON.parse(queueCall.request.body).p_snapshot.outbox[0], 'id'), false);
