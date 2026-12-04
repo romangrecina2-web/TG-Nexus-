@@ -234,7 +234,7 @@ test('relational adapter encrypts user, message, provider, GitHub and queue payl
   const pendingUpdate = {
     updateId: 1201,
     userKey: 'queue-user-' + 'q'.repeat(200),
-    update: { update_id: 1201, message: { text: 'private Telegram update' } },
+    update: { update_id: 1201, message: { from: { id: 7770001 }, text: 'private Telegram update' } },
     status: 'queued',
     attempts: 2,
     nextAttemptAt: now + 500,
@@ -272,6 +272,8 @@ test('relational adapter encrypts user, message, provider, GitHub and queue payl
   assert.ok(queueSnapshot.updates.every((item) => item.processing_key.length <= 96));
   assert.ok(queueSnapshot.updates.every((item) => !item.last_error_name || item.last_error_name.length <= 96));
   assert.ok(queueSnapshot.updates.every((item) => !item.locked_by || item.locked_by.length <= 128));
+  assert.equal(queueSnapshot.updates.find((item) => item.telegram_update_id === 1201)?.telegram_user_id, 7770001);
+  assert.equal(queueSnapshot.updates.find((item) => item.telegram_update_id === 1202)?.telegram_user_id, null);
   const queuePayload = JSON.stringify(queueSnapshot);
   assert.equal(queuePayload.includes('private Telegram update'), false);
   assert.equal(queuePayload.includes('private pending Telegram response'), false);

@@ -451,7 +451,7 @@ function createSupabaseRelationalStorage(options = {}) {
       const userId = extractUpdateUserId(item.update);
       updates.push({
         telegram_update_id: updateId,
-        telegram_user_id: null,
+        telegram_user_id: userId,
         processing_key: String(item.userKey || 'update:' + updateId).slice(0, 96),
         payload_ciphertext: sealed.ciphertext,
         payload_nonce: sealed.nonce,
