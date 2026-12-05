@@ -9,8 +9,10 @@ const { createBotChat, BOT_COMMANDS } = require('./bot-chat');
 const { createLocalSandboxAgent } = require('./local-sandbox-agent');
 const { createGitHubMcpConnector } = require('./connectors/github-mcp');
 const WEB_SEARCH = require('./web-search');
+const { telegramBotApiUrl } = require('./telegram-api');
 
 const BOT_TOKEN = process.env.BOT_TOKEN || '';
+const TELEGRAM_TEST_SERVER = String(process.env.TELEGRAM_TEST_SERVER || '').trim().toLowerCase() === 'true';
 const configuredWebAppUrl = String(process.env.WEB_APP_URL || '').trim();
 const WEB_APP_URL = configuredWebAppUrl &&
   !configuredWebAppUrl.includes('/TG-test-/') &&
@@ -39,6 +41,7 @@ const githubConnector = createGitHubMcpConnector({
 
 botChat = createBotChat({
   botToken: BOT_TOKEN,
+  telegramTestServer: TELEGRAM_TEST_SERVER,
   apiBaseUrl: process.env.AI_API_BASE_URL,
   defaultModel: process.env.AI_DEFAULT_MODEL,
   encryptionKey: process.env.BOT_DATA_ENCRYPTION_KEY,
@@ -308,7 +311,7 @@ function isRetryableWebhookError(error) {
 }
 
 async function telegramApi(method, payload) {
-  const response = await fetch('https://api.telegram.org/bot' + BOT_TOKEN + '/' + method, {
+  const response = await fetch(telegramBotApiUrl(BOT_TOKEN, method, TELEGRAM_TEST_SERVER), {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(payload),
@@ -346,7 +349,7 @@ async function sendCodeToBot(userId, fileName, code) {
     fileName
   );
 
-  const response = await fetch('https://api.telegram.org/bot' + BOT_TOKEN + '/sendDocument', {
+  const response = await fetch(telegramBotApiUrl(BOT_TOKEN, 'sendDocument', TELEGRAM_TEST_SERVER), {
     method: 'POST',
     body: form,
     signal: AbortSignal.timeout(60_000)
