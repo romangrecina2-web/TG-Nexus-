@@ -142,6 +142,50 @@ function makeBot(options = {}) {
   return { bot, dir, sent, richMessages, documents, attempts, actions, providerCalls, events, callbackAnswers, editedMessages, editedRichMessages };
 }
 
+test('Telegram test-server mode routes Bot API methods through the isolated /test/ endpoint', async () => {
+  const requests = [];
+  const bot = createBotChat({
+    botToken: '123456:abcdefghijklmnopqrstuvwxyzABCDE',
+    telegramTestServer: true,
+    apiBaseUrl: 'https://provider.example/v1',
+    defaultModel: 'test/model-a',
+    webAppUrl: 'https://example.com/app',
+    encryptionKey: 'ab'.repeat(32),
+    dataDir: tempDir(),
+    fetchImpl: async (url, request) => {
+      requests.push({ url: String(url), request });
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 1 } }) };
+    }
+  });
+
+  await bot.sendMessage(123456, 'test request');
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url,
+    'https://api.telegram.org/bot123456:abcdefghijklmnopqrstuvwxyzABCDE/test/sendMessage');
+});
+
+test('Telegram production API URL stays unchanged when test-server mode is disabled', async () => {
+  const requests = [];
+  const bot = createBotChat({
+    botToken: '123456:abcdefghijklmnopqrstuvwxyzABCDE',
+    telegramTestServer: false,
+    apiBaseUrl: 'https://provider.example/v1',
+    defaultModel: 'test/model-a',
+    webAppUrl: 'https://example.com/app',
+    encryptionKey: 'ab'.repeat(32),
+    dataDir: tempDir(),
+    fetchImpl: async (url) => {
+      requests.push(String(url));
+      return { ok: true, status: 200, json: async () => ({ ok: true, result: { message_id: 1 } }) };
+    }
+  });
+
+  await bot.sendMessage(123456, 'test request');
+  assert.deepEqual(requests, [
+    'https://api.telegram.org/bot123456:abcdefghijklmnopqrstuvwxyzABCDE/sendMessage'
+  ]);
+});
+
 test('Telegram photos with captions and without captions reach the provider as image inputs', async () => {
   const imageBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
   const providerPayloads = [];
