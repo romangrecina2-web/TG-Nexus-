@@ -1,5 +1,10 @@
+const { telegramBotApiUrl } = require('./telegram-api');
+
 function createBotChat(options = {}) {
   const botToken = String(options.botToken || '');
+  const telegramTestServer = typeof options.telegramTestServer === 'boolean'
+    ? options.telegramTestServer
+    : String(process.env.TELEGRAM_TEST_SERVER || '').trim().toLowerCase() === 'true';
   const apiBaseUrl = normalizeApiBase(options.apiBaseUrl || process.env.AI_API_BASE_URL || DEFAULT_API_BASE_URL);
   const defaultModel = String(options.defaultModel || process.env.AI_DEFAULT_MODEL || DEFAULT_MODEL).trim() || DEFAULT_MODEL;
   const configuredSystemPrompt = String(options.systemPrompt || process.env.AI_SYSTEM_PROMPT ||
@@ -103,7 +108,7 @@ function createBotChat(options = {}) {
     }
     if (!botToken) throw new Error('Telegram bot token is not configured.');
     const timeoutMs = Math.max(1_000, Math.min(15_000, Number(requestOptions.timeoutMs) || 15_000));
-    const response = await fetchImpl('https://api.telegram.org/bot' + botToken + '/' + method, {
+    const response = await fetchImpl(telegramBotApiUrl(botToken, method, telegramTestServer), {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(payload),
@@ -207,7 +212,7 @@ function createBotChat(options = {}) {
     if (Number.isSafeInteger(threadId) && threadId > 0) form.set('message_thread_id', String(threadId));
     if (document.caption) form.set('caption', String(document.caption).slice(0, 900));
     form.set('document', new Blob([bytes], { type: document.mimeType || 'text/plain; charset=utf-8' }), document.fileName || 'code.txt');
-    const response = await fetchImpl('https://api.telegram.org/bot' + botToken + '/sendDocument', {
+    const response = await fetchImpl(telegramBotApiUrl(botToken, 'sendDocument', telegramTestServer), {
       method: 'POST',
       body: form,
       signal: AbortSignal.timeout(60_000)
