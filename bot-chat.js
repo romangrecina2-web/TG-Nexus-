@@ -214,7 +214,8 @@ function createEncryptedStore(options = {}) {
     if (!fsApi.existsSync(importMarkerPath)) return null;
     const marker = readEncryptedJsonFile(importMarkerPath, 'Supabase import marker');
     if (!marker || marker.version !== 1 || marker.driver !== 'supabase' ||
-        marker.phase !== 'importing' || !supabaseProjectHash || marker.projectHash !== supabaseProjectHash) {
+        marker.phase !== 'importing' || typeof marker.projectHash !== 'string' ||
+        !marker.projectHash || (supabaseProjectHash && marker.projectHash !== supabaseProjectHash)) {
       throw new Error('The Supabase import marker is invalid or belongs to another project. Startup was stopped.');
     }
     return marker;
