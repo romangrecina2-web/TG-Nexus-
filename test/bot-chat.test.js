@@ -2341,6 +2341,7 @@ test('PRO menu buttons and Stars invoices use the same configurable prices and d
 test('PRO menu keeps tariff buttons visible while Stars billing is disabled', async () => {
   const telegramCalls = [];
   const ctx = makeBot({
+    proBillingEnabled: false,
     telegramApiCall: async (method, payload) => {
       telegramCalls.push({ method, payload });
       return true;
