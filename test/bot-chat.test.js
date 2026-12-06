@@ -2695,31 +2695,23 @@ test('PRO trial and administrators keep all features', async () => {
   assert.equal(adminState.plan.admin, true);
 });
 
-test('AI answers stream into the existing Telegram message before generation finishes', async () => {
-  const frames = [
-    'data: {"choices":[{"index":0,"delta":{"content":"Частичный"}}]}\n\n',
-    'data: {"choices":[{"index":0,"delta":{"content":" ответ"}}]}\n\n',
-    'data: [DONE]\n\n'
-  ];
-  let frameIndex = 0;
+test('AI answers are delivered after completion without provider streaming', async () => {
+  let requestBody = null;
   const ctx = makeBot({
     fetchImpl: async (url, request) => {
       assert.equal(String(url), 'https://provider.example/v1/chat/completions');
-      const body = JSON.parse(request.body);
-      assert.equal(body.stream, true, 'normal chat requests must ask the provider for streaming output');
+      requestBody = JSON.parse(request.body);
       return {
         ok: true,
         status: 200,
-        headers: { get: (name) => name.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
-        body: new ReadableStream({
-          async pull(controller) {
-            if (frameIndex >= frames.length) {
-              controller.close();
-              return;
+        headers: { get: (name) => name.toLowerCase() === 'content-type' ? 'application/json' : null },
+        json: async () => ({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: 'Полный ответ после завершения генерации'
             }
-            if (frameIndex > 0) await new Promise((resolve) => setTimeout(resolve, 1_100));
-            controller.enqueue(new TextEncoder().encode(frames[frameIndex++]));
-          }
+          }]
         })
       };
     }
@@ -2729,19 +2721,22 @@ test('AI answers stream into the existing Telegram message before generation fin
   user.apiKey = 'valid-test-key';
   user.model = 'test/model-a';
   user.modelExplicit = true;
+  user.pro = { expiresAt: Date.now() + 60 * 60_000, payments: [{ id: 'test' }], promoRedemptions: [] };
+  user.settings = { ...(user.settings || {}), maxTokens: 8000 };
   ctx.bot.store.save();
 
-  await ctx.bot.handleMessage(message('Проверь постепенную выдачу ответа', userId, 10020));
+  await ctx.bot.handleMessage(message('Проверь обычную доставку готового ответа', userId, 10020));
 
-  const liveEdits = ctx.events.filter((event) => event.type === 'edit').map((event) => event.text);
-  assert.ok(liveEdits.some((text) => text.includes('Частичный') && !text.includes('ответ')),
-    'the first part of the answer must appear before the second part arrives');
-  assert.ok(liveEdits.some((text) => text.includes('Частичный ответ')),
-    'the live message must be updated as more text arrives');
+  assert.ok(requestBody);
+  assert.equal(requestBody.stream, false, 'normal chat requests must not enable provider streaming');
+  assert.equal(requestBody.max_tokens, 8000, 'the configured response token limit must still be respected');
+  assert.ok(ctx.sent.some((item) => item.text === 'Генерируем ответ... (0 сек.)'));
+  assert.equal(ctx.events.some((event) => event.type === 'edit' && String(event.text || '').includes('Полный ответ')), false,
+    'partial answer text must not be edited into the progress message');
 
   const finalRichMessage = ctx.editedRichMessages.at(-1);
   assert.ok(finalRichMessage);
-  assert.ok(finalRichMessage.richMessage.markdown.includes('Частичный ответ'));
+  assert.ok(finalRichMessage.richMessage.markdown.includes('Полный ответ после завершения генерации'));
   assert.match(finalRichMessage.richMessage.markdown, /data="regen:[0-9a-f-]{36}"/i);
 });
 
