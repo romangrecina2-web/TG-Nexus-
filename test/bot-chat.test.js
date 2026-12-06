@@ -1375,7 +1375,7 @@ test('Telegram model catalogue shows rich model buttons and saves the selected m
 });
 
 
-test('/provider switches endpoint and clears a key and model from the previous provider', async () => {
+test('/provider switches endpoint, retains the previous provider key, and clears the active key and model', async () => {
   const ctx = makeBot();
   const user = ctx.bot.store.getUser(123456);
   user.apiKey = 'old-provider-key';
@@ -1392,9 +1392,11 @@ test('/provider switches endpoint and clears a key and model from the previous p
   assert.equal(updated.apiAuthType, 'bearer');
   assert.equal(updated.apiProtocol, 'openai');
   assert.equal(updated.apiKey, '');
+  assert.equal(Object.values(updated.providerApiKeys || {}).some((entry) =>
+    entry && entry.key === 'old-provider-key'), true);
   assert.equal(updated.model, '');
   assert.equal(updated.chats[0].model, '');
-  assert.match(ctx.sent.at(-1).text, /Старий ключ скинуто/);
+  assert.match(ctx.sent.at(-1).text, /Для цього постачальника ключ ще не збережено/);
 });
 
 test('provider settings card pages through the catalog and changes endpoint', async () => {
