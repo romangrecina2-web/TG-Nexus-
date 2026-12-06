@@ -882,7 +882,7 @@ test('worker retries a final assistant edit from outbox without calling the prov
   await ctx.bot.stopUpdateWorker({ timeoutMs: 1_000 });
 });
 
-test('worker preserves the order of messages from the same user with concurrent workers', async () =>
+test('worker preserves the order of messages from the same user with concurrent workers', async () => {
   const ctx = makeBot();
   ctx.bot.startUpdateWorker(async (update) => ctx.bot.handleMessage(update.message), {
     concurrency: 3,
