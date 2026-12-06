@@ -776,13 +776,20 @@ function createEncryptedStore(options = {}) {
     return { index };
   }
 
+  function isLegacyGenerationIndicator(entry) {
+    if (!entry || entry.kind !== 'message') return false;
+    return /^(?:Генерируем ответ|Generating response)\.\.\.\s*\(\d+\s*(?:сек\.?|sec\.?)\)$/i
+      .test(String(entry.text || '').trim());
+  }
+
   function getOutboxState(updateId) {
     const item = queueItem(updateId);
     if (!item) return { exists: false, pending: [] };
     return {
-      exists: item.outbox.some((entry) => entry.status !== 'discarded'),
+      exists: item.outbox.some((entry) =>
+        entry.status !== 'discarded' && !isLegacyGenerationIndicator(entry)),
       pending: item.outbox.map((entry, index) => ({ ...entry, index }))
-        .filter((entry) => entry.status === 'pending')
+        .filter((entry) => entry.status === 'pending' && !isLegacyGenerationIndicator(entry))
     };
   }
 

@@ -481,6 +481,7 @@ function createBotChat(options = {}) {
         const seconds = elapsedSeconds();
         if (!messageId) {
           if (finalText) await sendText(chatId, finalText);
+          await clearGenerationIndicatorForCurrentUpdate();
           return seconds;
         }
         if (finalText) {
@@ -503,6 +504,7 @@ function createBotChat(options = {}) {
         const seconds = elapsedSeconds();
         if (!messageId) {
           await sendTelegramRichMessage(chatId, richMessage);
+          await clearGenerationIndicatorForCurrentUpdate();
           return seconds;
         }
         const edited = await persistTelegramEdit(chatId, messageId, richMessage, null, true);

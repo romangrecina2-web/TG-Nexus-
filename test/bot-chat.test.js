@@ -797,6 +797,24 @@ test('Telegram update queue persists, deduplicates, and recovers processing jobs
   assert.equal(afterRestart.enqueueUpdate(update).duplicate, true);
 });
 
+test('legacy delivered generation indicators do not suppress update recovery', () => {
+  const dir = tempDir();
+  const key = 'ab'.repeat(32);
+  const first = createEncryptedStore({ dataDir: dir, encryptionKey: key });
+  const update = { update_id: 5002, message: message('Проверка восстановления', 123456, 5002) };
+
+  first.enqueueUpdate(update);
+  first.claimNextUpdate();
+  first.appendOutbox(5002, { chatId: 123456, text: 'Генерируем ответ... (0 сек.)' });
+  first.markOutboxDelivered(5002, 0);
+
+  const afterRestart = createEncryptedStore({ dataDir: dir, encryptionKey: key });
+  afterRestart.recoverProcessingUpdates();
+  assert.equal(afterRestart.getOutboxState(5002).exists, false);
+  assert.equal(afterRestart.getOutboxState(5002).pending.length, 0);
+  assert.equal(afterRestart.claimNextUpdate().updateId, 5002);
+});
+
 test('queue preserves per-user order while allowing a different user to proceed', () => {
   const store = createEncryptedStore({ dataDir: tempDir(), encryptionKey: 'ab'.repeat(32) });
   const makeUpdate = (updateId, userId) => ({
