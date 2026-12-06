@@ -29,6 +29,13 @@ const WEBHOOK_SECRET = configuredWebhookSecret
     ? configuredWebhookSecret
     : crypto.createHash('sha256').update(configuredWebhookSecret).digest('hex'))
   : crypto.randomBytes(32).toString('hex');
+const configuredGatewaySecret = String(process.env.TG_NEXUS_GATEWAY_SECRET || '').trim();
+const GATEWAY_AUTH_REQUIRED = String(process.env.TG_NEXUS_GATEWAY_AUTH_REQUIRED || '').trim().toLowerCase() === 'true';
+if (GATEWAY_AUTH_REQUIRED &&
+    (Buffer.byteLength(configuredGatewaySecret, 'utf8') < 32 ||
+     Buffer.byteLength(configuredGatewaySecret, 'utf8') > 256)) {
+  throw new Error('TG_NEXUS_GATEWAY_SECRET must contain 32-256 bytes when gateway authentication is required.');
+}
 const PORT = Number(process.env.PORT || 10000);
 
 const localSandboxAgent = createLocalSandboxAgent();
@@ -1305,12 +1312,27 @@ async function handleSandboxAgentApi(req, res, pathname, agent) {
 }
 
 function createServer(options = {}) {
+  const gatewaySecret = options.gatewaySecret === undefined
+    ? configuredGatewaySecret
+    : String(options.gatewaySecret || '');
+  const gatewayAuthRequired = options.gatewayAuthRequired === undefined
+    ? GATEWAY_AUTH_REQUIRED
+    : options.gatewayAuthRequired === true;
+  if (gatewayAuthRequired &&
+      (Buffer.byteLength(gatewaySecret, 'utf8') < 32 ||
+       Buffer.byteLength(gatewaySecret, 'utf8') > 256)) {
+    throw new Error('A valid TG_NEXUS_GATEWAY_SECRET is required when gateway authentication is enabled.');
+  }
   const webhookDependencies = options.webhookDependencies || {};
   const sandboxAgent = options.localSandboxAgent || localSandboxAgent;
   const webSearchDependencies = options.webSearchDependencies || {};
   const githubMcp = options.githubConnector || githubConnector;
   const server = http.createServer((req, res) => {
     Promise.resolve().then(async () => {
+      if (gatewayAuthRequired &&
+          !safeEqualText(req.headers['x-tg-nexus-gateway'], gatewaySecret)) {
+        return json(res, 403, { ok: false, error: 'Forbidden.' });
+      }
       const url = new URL(req.url, 'http://localhost');
 
       if (url.pathname.startsWith('/api/')) {
