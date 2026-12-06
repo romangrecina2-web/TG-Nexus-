@@ -814,8 +814,8 @@ async function processTelegramUpdate(update, targetBot = botChat) {
     const title = language === 'uk' ? 'Вітання' : language === 'en' ? 'Welcome' : 'Приветствие';
     await withUserTelegramTopic(targetBot, message.from.id, 'welcome', title, () =>
       targetBot.sendMessage(message.chat.id, language === 'uk'
-        ? 'Відкрийте TG Nexus через мінізастосунок. Для допомоги зверніться до офіційного каналу Nexus.'
-        : 'Use the Mini App to open TG Nexus. For help, contact the Nexus Telegram Channel.'));
+        ? 'TG Nexus працює безпосередньо в цьому чаті Telegram.\n\n/info — список команд\n/settings — налаштування провайдера, моделі та відповіді\n/connectors — підключення GitHub (тільки читання)\n\nДопомога: офіційний канал TG Nexus — https://t.me/TG_Nexus_official.'
+        : 'TG Nexus works directly in this Telegram chat.\n\n/info — available commands\n/settings — configure your provider, model and responses\n/connectors — connect GitHub (read-only)\n\nSupport: official TG Nexus channel — https://t.me/TG_Nexus_official.'));
     return;
   }
   await targetBot.handleMessage(message);
