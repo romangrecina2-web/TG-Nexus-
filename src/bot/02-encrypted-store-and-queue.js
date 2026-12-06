@@ -741,21 +741,30 @@ function createEncryptedStore(options = {}) {
     const item = queueItem(updateId);
     if (!item) throw new Error('The queued Telegram update no longer exists.');
     const index = item.outbox.length;
+    const supportedKind = ['document', 'rich_message', 'edit_message', 'edit_rich_message'];
+    const requestedKind = String(message.kind || '');
     const entry = {
       chatId: message.chatId,
-      kind: message.kind === 'document' ? 'document' :
-        (message.kind === 'rich_message' ? 'rich_message' : 'message'),
+      kind: supportedKind.includes(requestedKind) ? requestedKind : 'message',
       text: String(message.text == null ? '' : message.text),
       options: message.options || {},
       status: 'pending',
       createdAt: Date.now()
     };
+    if (entry.kind === 'edit_message' || entry.kind === 'edit_rich_message') {
+      const messageId = Number(message.messageId);
+      if (!Number.isSafeInteger(messageId) || messageId <= 0) {
+        throw new TypeError('A valid Telegram message ID is required for an edit operation.');
+      }
+      entry.messageId = messageId;
+      if (message.replyMarkup != null) entry.replyMarkup = message.replyMarkup;
+    }
     if (entry.kind === 'document') {
       entry.fileName = String(message.fileName || 'code.txt').slice(0, 120);
       entry.mimeType = String(message.mimeType || 'text/plain; charset=utf-8').slice(0, 100);
       entry.caption = String(message.caption || '').slice(0, 900);
       entry.contentBase64 = String(message.contentBase64 || '');
-    } else if (entry.kind === 'rich_message') {
+    } else if (entry.kind === 'rich_message' || entry.kind === 'edit_rich_message') {
       if (!message.richMessage || typeof message.richMessage !== 'object' ||
           Array.isArray(message.richMessage)) {
         throw new TypeError('A valid Telegram Rich Message is required.');
@@ -767,14 +776,50 @@ function createEncryptedStore(options = {}) {
     return { index };
   }
 
+  function isLegacyGenerationIndicator(entry) {
+    if (!entry || entry.kind !== 'message') return false;
+    return /^(?:Генерируем ответ|Generating response)\.\.\.\s*\(\d+\s*(?:сек\.?|sec\.?)\)$/i
+      .test(String(entry.text || '').trim());
+  }
+
   function getOutboxState(updateId) {
     const item = queueItem(updateId);
     if (!item) return { exists: false, pending: [] };
     return {
-      exists: item.outbox.length > 0,
+      exists: item.outbox.some((entry) =>
+        entry.status !== 'discarded' && !isLegacyGenerationIndicator(entry)),
       pending: item.outbox.map((entry, index) => ({ ...entry, index }))
-        .filter((entry) => entry.status === 'pending')
+        .filter((entry) => entry.status === 'pending' && !isLegacyGenerationIndicator(entry))
     };
+  }
+
+  function getGenerationIndicator(updateId) {
+    const item = queueItem(updateId);
+    const indicator = item && item.generationIndicator;
+    if (!indicator || !Number.isSafeInteger(Number(indicator.messageId)) ||
+        !Number.isSafeInteger(Number(indicator.chatId))) return null;
+    return { chatId: Number(indicator.chatId), messageId: Number(indicator.messageId) };
+  }
+
+  function setGenerationIndicator(updateId, indicator) {
+    const item = queueItem(updateId);
+    if (!item) throw new Error('The queued Telegram update no longer exists.');
+    const chatId = Number(indicator && indicator.chatId);
+    const messageId = Number(indicator && indicator.messageId);
+    if (!Number.isSafeInteger(chatId) || !Number.isSafeInteger(messageId) || messageId <= 0) {
+      throw new TypeError('A valid Telegram generation indicator is required.');
+    }
+    item.generationIndicator = { chatId, messageId, updatedAt: Date.now() };
+    save();
+    return true;
+  }
+
+  function clearGenerationIndicator(updateId) {
+    const item = queueItem(updateId);
+    if (!item || !item.generationIndicator) return false;
+    delete item.generationIndicator;
+    save();
+    return true;
   }
 
   function markOutboxDelivered(updateId, index) {
@@ -1164,6 +1209,9 @@ function createEncryptedStore(options = {}) {
     claimNextUpdate,
     appendOutbox,
     getOutboxState,
+    getGenerationIndicator,
+    setGenerationIndicator,
+    clearGenerationIndicator,
     markOutboxDelivered,
     discardOutbox,
     completeUpdate,

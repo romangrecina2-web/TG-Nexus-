@@ -657,6 +657,41 @@
         }, entry.options || {});
       } else if (entry.kind === 'rich_message') {
         await rawSendTelegramRichMessage(entry.chatId, entry.richMessage, entry.options || {});
+      } else if (entry.kind === 'edit_message' || entry.kind === 'edit_rich_message') {
+        const rich = entry.kind === 'edit_rich_message';
+        try {
+          if (rich) {
+            await editTelegramRichMessage(entry.chatId, entry.messageId, entry.richMessage, entry.replyMarkup);
+          } else {
+            await editTelegramMessage(entry.chatId, entry.messageId, entry.text, entry.replyMarkup);
+          }
+        } catch (error) {
+          const description = String(error && (error.telegramDescription || error.message) || error || '');
+          const notModified = /message is not modified/i.test(description);
+          const editUnavailable = isTelegramHtmlParseError(error) ||
+            /message to edit not found|message can't be edited|message cannot be edited|message_id_invalid/i.test(description);
+          if (!notModified && !editUnavailable) throw error;
+
+          if (editUnavailable) {
+            store.discardOutbox(updateId, entry.index);
+            const fallback = store.appendOutbox(updateId, {
+              chatId: entry.chatId,
+              kind: rich ? 'rich_message' : 'message',
+              text: entry.text,
+              ...(rich ? { richMessage: entry.richMessage } : {}),
+              options: entry.options || {}
+            });
+            if (typeof store.flush === 'function') await store.flush();
+            if (rich) {
+              await rawSendTelegramRichMessage(entry.chatId, entry.richMessage, entry.options || {});
+            } else {
+              await rawSendTelegramMessage(entry.chatId, entry.text, entry.options || {});
+            }
+            store.markOutboxDelivered(updateId, fallback.index);
+            if (typeof store.flush === 'function') await store.flush();
+            continue;
+          }
+        }
       } else {
         await rawSendTelegramMessage(entry.chatId, entry.text, entry.options || {});
       }

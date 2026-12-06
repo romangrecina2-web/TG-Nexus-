@@ -136,7 +136,10 @@ function makeBot(options = {}) {
     },
     editTelegramRichMessage: async (chatId, messageId, richMessage, replyMarkup) => {
       editedRichMessages.push({ chatId, messageId, richMessage, replyMarkup });
-      if (options.failRichEdits) throw new Error('Telegram rich edit failed');
+      if (options.failRichEdits ||
+          (options.failRichEditsOnce && editedRichMessages.length === 1)) {
+        throw new Error('Telegram rich edit failed');
+      }
     }
   });
   return { bot, dir, sent, richMessages, documents, attempts, actions, providerCalls, events, callbackAnswers, editedMessages, editedRichMessages };
@@ -794,6 +797,24 @@ test('Telegram update queue persists, deduplicates, and recovers processing jobs
   assert.equal(afterRestart.enqueueUpdate(update).duplicate, true);
 });
 
+test('legacy delivered generation indicators do not suppress update recovery', () => {
+  const dir = tempDir();
+  const key = 'ab'.repeat(32);
+  const first = createEncryptedStore({ dataDir: dir, encryptionKey: key });
+  const update = { update_id: 5002, message: message('Проверка восстановления', 123456, 5002) };
+
+  first.enqueueUpdate(update);
+  first.claimNextUpdate();
+  first.appendOutbox(5002, { chatId: 123456, text: 'Генерируем ответ... (0 сек.)' });
+  first.markOutboxDelivered(5002, 0);
+
+  const afterRestart = createEncryptedStore({ dataDir: dir, encryptionKey: key });
+  afterRestart.recoverProcessingUpdates();
+  assert.equal(afterRestart.getOutboxState(5002).exists, false);
+  assert.equal(afterRestart.getOutboxState(5002).pending.length, 0);
+  assert.equal(afterRestart.claimNextUpdate().updateId, 5002);
+});
+
 test('queue preserves per-user order while allowing a different user to proceed', () => {
   const store = createEncryptedStore({ dataDir: tempDir(), encryptionKey: 'ab'.repeat(32) });
   const makeUpdate = (updateId, userId) => ({
@@ -829,6 +850,54 @@ test('worker retries only failed Telegram delivery and does not repeat command s
   assert.match(ctx.sent[0].text, /Создан и выбран чат/);
   assert.equal(ctx.bot.getWorkerStats().deadLettered, 0);
   assert.equal(await ctx.bot.stopUpdateWorker({ timeoutMs: 1_000 }), true);
+});
+
+test('worker reprocesses an interrupted generation when only a transient indicator was sent', async () => {
+  const ctx = makeBot();
+  let handlerCalls = 0;
+  ctx.bot.startUpdateWorker(async (update) => {
+    handlerCalls += 1;
+    const indicator = ctx.bot.store.getGenerationIndicator(update.update_id);
+    if (!indicator) {
+      const sent = await ctx.bot.sendMessage(
+        update.message.chat.id, 'Генерируем ответ...', { _transient: true }
+      );
+      ctx.bot.store.setGenerationIndicator(update.update_id, {
+        chatId: update.message.chat.id,
+        messageId: sent.message_id
+      });
+    }
+    assert.equal(ctx.bot.store.getOutboxState(update.update_id).exists, false);
+    if (handlerCalls === 1) throw new Error('simulated generation interruption');
+    await ctx.bot.sendMessage(update.message.chat.id, 'Готовый ответ');
+    ctx.bot.store.clearGenerationIndicator(update.update_id);
+  }, { concurrency: 1, maxAttempts: 3 });
+
+  ctx.bot.enqueueUpdate({ update_id: 7051, message: message('Проверка', 123456, 7051) });
+  await waitFor(() => ctx.bot.getWorkerStats().total === 0, 10_000);
+
+  assert.equal(handlerCalls, 2);
+  assert.equal(ctx.sent.filter((item) => item.text === 'Готовый ответ').length, 1);
+  assert.equal(ctx.sent.filter((item) => item.text === 'Генерируем ответ...').length, 1);
+  assert.equal(ctx.bot.getWorkerStats().deadLettered, 0);
+  await ctx.bot.stopUpdateWorker({ timeoutMs: 1_000 });
+});
+
+test('worker retries a final assistant edit from outbox without calling the provider twice', async () => {
+  const ctx = makeBot({ failRichEditsOnce: true });
+  await ctx.bot.handleMessage(message('/key valid-key'));
+  ctx.bot.startUpdateWorker(async (update) => ctx.bot.handleMessage(update.message), {
+    concurrency: 1,
+    maxAttempts: 3
+  });
+  ctx.bot.enqueueUpdate({ update_id: 7061, message: message('Скажи привет', 123456, 7061) });
+
+  await waitFor(() => ctx.bot.getWorkerStats().total === 0, 10_000);
+
+  assert.equal(ctx.providerCalls.filter((call) => String(call.url).endsWith('/chat/completions')).length, 1);
+  assert.equal(ctx.editedRichMessages.length, 2);
+  assert.equal(ctx.bot.getWorkerStats().deadLettered, 0);
+  await ctx.bot.stopUpdateWorker({ timeoutMs: 1_000 });
 });
 
 test('worker preserves the order of messages from the same user with concurrent workers', async () => {
