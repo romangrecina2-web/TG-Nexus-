@@ -653,6 +653,7 @@
 
 
   async function flushPendingOutbox(updateId) {
+    if (typeof store.flush === 'function') await store.flush();
     const state = store.getOutboxState(updateId);
     for (const entry of state.pending) {
       if (entry.kind === 'document') {
@@ -668,6 +669,7 @@
         await rawSendTelegramMessage(entry.chatId, entry.text, entry.options || {});
       }
       store.markOutboxDelivered(updateId, entry.index);
+      if (typeof store.flush === 'function') await store.flush();
     }
   }
 
@@ -688,8 +690,26 @@
     if (workerTimer && typeof workerTimer.unref === 'function') workerTimer.unref();
   }
 
+  function safeTelegramUpdateErrorKind(error) {
+    const code = Number(error && error.telegramErrorCode);
+    if (!Number.isSafeInteger(code) || code < 400 || code > 599) return 'processing_error';
+
+    const description = String(error && (error.telegramDescription || error.message) || '');
+    if (/message thread not found|topic_id_invalid|topic not found/i.test(description)) {
+      return 'private_topic_unavailable';
+    }
+    if (/bot_topic_wrong_home/i.test(description)) return 'private_topic_creation_rejected';
+    if (/parse entities|cannot parse entities|can't parse entities|unsupported (?:start|end) tag/i.test(description)) {
+      return 'telegram_message_format_rejected';
+    }
+    if (/message is too long/i.test(description)) return 'telegram_message_too_long';
+    if (/chat not found/i.test(description)) return 'telegram_chat_not_found';
+    return code === 400 ? 'telegram_bad_request' : 'telegram_api_error';
+  }
+
   async function runQueuedUpdate(job) {
     try {
+      if (typeof store.flush === 'function') await store.flush();
       const outbox = store.getOutboxState(job.updateId);
       if (outbox.exists) {
         await flushPendingOutbox(job.updateId);
@@ -706,14 +726,26 @@
         await flushPendingOutbox(job.updateId);
       }
       store.completeUpdate(job.updateId);
+      if (typeof store.flush === 'function') await store.flush();
     } catch (error) {
+      const errorCode = Number(error && (error.telegramErrorCode || error.status)) || null;
+      const errorKind = safeTelegramUpdateErrorKind(error);
+      console.warn('Telegram update processing failed.', {
+        updateId: job.updateId,
+        attempts: job.attempts,
+        errorName: error && error.name ? error.name : 'Error',
+        errorCode,
+        errorKind
+      });
       try {
         const result = store.retryUpdate(job.updateId, error, { maxAttempts: workerMaxAttempts });
+        if (typeof store.flush === 'function') await store.flush();
         if (result.deadLettered) {
           console.error('Telegram update moved to dead-letter storage.', {
             updateId: job.updateId,
             attempts: job.attempts,
-            errorCode: Number(error && (error.telegramErrorCode || error.status)) || null
+            errorCode,
+            errorKind
           });
         }
       } catch (storageError) {

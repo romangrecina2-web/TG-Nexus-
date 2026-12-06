@@ -53,6 +53,7 @@ function createBotChat(options = {}) {
       return rawSendTelegramMessage(chatId, text, effectiveOptions);
     }
     const queued = store.appendOutbox(context.updateId, { chatId, text, options: effectiveOptions });
+    if (typeof store.flush === 'function') await store.flush();
     let sent;
     try {
       sent = await rawSendTelegramMessage(chatId, text, effectiveOptions);
@@ -61,11 +62,13 @@ function createBotChat(options = {}) {
       // discard the rejected variant so the worker does not retry invalid markup forever.
       if (isTelegramHtmlParseError(error)) {
         store.discardOutbox(context.updateId, queued.index);
+        if (typeof store.flush === 'function') await store.flush();
       }
       error.telegramDeliveryFailure = true;
       throw error;
     }
     store.markOutboxDelivered(context.updateId, queued.index);
+    if (typeof store.flush === 'function') await store.flush();
     return sent;
   }
 
@@ -81,6 +84,7 @@ function createBotChat(options = {}) {
       richMessage,
       options: effectiveOptions
     });
+    if (typeof store.flush === 'function') await store.flush();
     let sent;
     try {
       sent = await rawSendTelegramRichMessage(chatId, richMessage, effectiveOptions);
@@ -89,6 +93,7 @@ function createBotChat(options = {}) {
       throw error;
     }
     store.markOutboxDelivered(context.updateId, queued.index);
+    if (typeof store.flush === 'function') await store.flush();
     return sent;
   }
   const rateBuckets = new Map();
@@ -259,6 +264,7 @@ function createBotChat(options = {}) {
     const effectiveOptions = optionsForCurrentTopic();
     if (!context || !Number.isSafeInteger(context.updateId)) return rawSendTelegramDocument(chatId, packet, effectiveOptions);
     const queued = store.appendOutbox(context.updateId, { chatId, kind: 'document', options: effectiveOptions, ...packet });
+    if (typeof store.flush === 'function') await store.flush();
     let sent;
     try {
       sent = await rawSendTelegramDocument(chatId, packet, effectiveOptions);
@@ -267,6 +273,7 @@ function createBotChat(options = {}) {
       throw error;
     }
     store.markOutboxDelivered(context.updateId, queued.index);
+    if (typeof store.flush === 'function') await store.flush();
     return sent;
   }
 

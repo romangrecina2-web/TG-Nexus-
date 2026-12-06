@@ -241,11 +241,14 @@
         return;
       }
       const previousKey = user.apiKey;
+      const previousProviderApiKeys = JSON.parse(JSON.stringify(user.providerApiKeys || {}));
+      rememberProviderApiKey(user, providerCredentialId(user), args);
       user.apiKey = args;
       try {
         store.save();
       } catch (error) {
         user.apiKey = previousKey;
+        user.providerApiKeys = previousProviderApiKeys;
         throw error;
       }
       await sendText(message.chat.id,
@@ -283,7 +286,11 @@
       return;
     }
     await sendText(message.chat.id, result.changed
-      ? uiText(user, 'Постачальника змінено: ', 'Provider changed: ') + provider.name + uiText(user, '.\nСтарий ключ скинуто, щоб не надсилати його іншому сервісу.\nТепер виконайте /key [ключ], а потім виберіть модель командою /model.', '.\nThe previous key was cleared so it cannot be sent to another service.\nNow run /key [key], then select a model with /model.')
+      ? uiText(user, 'Постачальника змінено: ', 'Provider changed: ') + provider.name +
+        (result.restoredKey
+          ? uiText(user, '.\nРаніше збережений ключ цього постачальника відновлено.', '.\nThe previously saved key for this provider has been restored.')
+          : uiText(user, '.\nДля цього постачальника ключ ще не збережено. Додайте його командою /key [ключ].', '.\nNo key is saved for this provider yet. Add one with /key [key].')) +
+        uiText(user, '\nКлючі зберігаються окремо (максимум 15 постачальників); найдавніший за використанням видаляється при перевищенні ліміту. Модель можна вибрати командою /model.', '\nKeys are stored separately (up to 15 providers); the oldest saved key is removed when the limit is exceeded. Choose a model with /model.')
       : provider.name + uiText(user, ' уже вибрано. Перевірте або додайте ключ командою /key, а модель — командою /model.', ' is already selected. Check or add a key with /key and choose a model with /model.'));
   }
 
