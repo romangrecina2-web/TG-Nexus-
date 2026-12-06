@@ -48,8 +48,11 @@ function createBotChat(options = {}) {
 
   async function sendTelegramMessage(chatId, text, sendOptions = {}) {
     const context = updateContext.getStore();
-    const effectiveOptions = optionsForCurrentTopic(sendOptions);
-    if (!context || !Number.isSafeInteger(context.updateId)) {
+    const transient = sendOptions && sendOptions._transient === true;
+    const telegramOptions = { ...(sendOptions || {}) };
+    delete telegramOptions._transient;
+    const effectiveOptions = optionsForCurrentTopic(telegramOptions);
+    if (transient || !context || !Number.isSafeInteger(context.updateId)) {
       return rawSendTelegramMessage(chatId, text, effectiveOptions);
     }
     const queued = store.appendOutbox(context.updateId, { chatId, text, options: effectiveOptions });
@@ -253,6 +256,62 @@ function createBotChat(options = {}) {
       ...(replyMarkup ? { reply_markup: replyMarkup } : {})
     }));
 
+  function isTelegramMessageNotModified(error) {
+    return /message is not modified/i.test(String(error && error.message || error || ''));
+  }
+
+  function isTelegramEditUnavailable(error) {
+    const description = String(error && (error.telegramDescription || error.message) || error || '');
+    return isTelegramHtmlParseError(error) ||
+      /message to edit not found|message can't be edited|message cannot be edited|message_id_invalid/i.test(description);
+  }
+
+  async function persistTelegramEdit(chatId, messageId, content, replyMarkup, rich = false) {
+    const context = updateContext.getStore();
+    const edit = () => rich
+      ? editTelegramRichMessage(chatId, messageId, content, replyMarkup)
+      : editTelegramMessage(chatId, messageId, content, replyMarkup);
+    if (!context || !Number.isSafeInteger(context.updateId)) {
+      await edit();
+      return true;
+    }
+
+    const queued = store.appendOutbox(context.updateId, {
+      chatId,
+      kind: rich ? 'edit_rich_message' : 'edit_message',
+      messageId,
+      text: rich ? '' : String(content == null ? '' : content),
+      ...(rich ? { richMessage: content } : {}),
+      ...(replyMarkup ? { replyMarkup } : {})
+    });
+    if (typeof store.flush === 'function') await store.flush();
+    try {
+      await edit();
+    } catch (error) {
+      if (isTelegramMessageNotModified(error)) {
+        // Telegram already applied this exact edit before the previous attempt was interrupted.
+      } else if (isTelegramEditUnavailable(error)) {
+        store.discardOutbox(context.updateId, queued.index);
+        if (typeof store.flush === 'function') await store.flush();
+        return false;
+      } else {
+        error.telegramDeliveryFailure = true;
+        throw error;
+      }
+    }
+    store.markOutboxDelivered(context.updateId, queued.index);
+    if (typeof store.flush === 'function') await store.flush();
+    return true;
+  }
+
+  async function clearGenerationIndicatorForCurrentUpdate() {
+    const context = updateContext.getStore();
+    if (!context || !Number.isSafeInteger(context.updateId) ||
+        typeof store.clearGenerationIndicator !== 'function') return;
+    store.clearGenerationIndicator(context.updateId);
+    if (typeof store.flush === 'function') await store.flush();
+  }
+
   async function sendTelegramDocument(chatId, document) {
     const packet = {
       fileName: String(document.fileName || 'code.txt').slice(0, 120),
@@ -333,10 +392,40 @@ function createBotChat(options = {}) {
 
   async function startGenerationIndicator(chatId) {
     const startedAt = Date.now();
-    const sent = await sendTelegramMessage(chatId, 'Генерируем ответ... (0 сек.)');
-    const messageId = sent && Number.isSafeInteger(Number(sent.message_id))
-      ? Number(sent.message_id)
+    const context = updateContext.getStore();
+    const previous = context && Number.isSafeInteger(context.updateId) &&
+      typeof store.getGenerationIndicator === 'function'
+      ? store.getGenerationIndicator(context.updateId)
       : null;
+    let messageId = null;
+
+    if (previous && String(previous.chatId) === String(chatId)) {
+      try {
+        await editTelegramMessage(chatId, previous.messageId, 'Генерируем ответ... (0 сек.)');
+        messageId = previous.messageId;
+      } catch (error) {
+        if (isTelegramMessageNotModified(error)) messageId = previous.messageId;
+      }
+    }
+
+    if (!messageId) {
+      const sent = await sendTelegramMessage(chatId, 'Генерируем ответ... (0 сек.)', { _transient: true });
+      messageId = sent && Number.isSafeInteger(Number(sent.message_id))
+        ? Number(sent.message_id)
+        : null;
+    }
+
+    if (messageId && context && Number.isSafeInteger(context.updateId) &&
+        typeof store.setGenerationIndicator === 'function') {
+      try {
+        store.setGenerationIndicator(context.updateId, { chatId, messageId });
+        if (typeof store.flush === 'function') await store.flush();
+      } catch {
+        try { await deleteTelegramMessage(chatId, messageId); } catch {}
+        messageId = null;
+      }
+    }
+
     let stopped = false;
     let editing = false;
     let editInFlight = Promise.resolve();
@@ -395,7 +484,8 @@ function createBotChat(options = {}) {
           return seconds;
         }
         if (finalText) {
-          if (!(await editStatus(finalText))) await sendText(chatId, finalText);
+          const edited = await persistTelegramEdit(chatId, messageId, finalText, null, false);
+          if (!edited) await sendText(chatId, finalText);
         } else {
           try {
             await deleteTelegramMessage(chatId, messageId);
@@ -403,6 +493,7 @@ function createBotChat(options = {}) {
             await editStatus('Ответ готов за ' + seconds + ' сек.');
           }
         }
+        await clearGenerationIndicatorForCurrentUpdate();
         return seconds;
       },
       async finishRich(richMessage) {
@@ -414,12 +505,12 @@ function createBotChat(options = {}) {
           await sendTelegramRichMessage(chatId, richMessage);
           return seconds;
         }
-        try {
-          await editTelegramRichMessage(chatId, messageId, richMessage);
-        } catch {
+        const edited = await persistTelegramEdit(chatId, messageId, richMessage, null, true);
+        if (!edited) {
           try { await deleteTelegramMessage(chatId, messageId); } catch {}
           await sendTelegramRichMessage(chatId, richMessage);
         }
+        await clearGenerationIndicatorForCurrentUpdate();
         return seconds;
       }
     };

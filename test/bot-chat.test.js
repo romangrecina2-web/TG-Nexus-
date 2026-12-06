@@ -136,7 +136,10 @@ function makeBot(options = {}) {
     },
     editTelegramRichMessage: async (chatId, messageId, richMessage, replyMarkup) => {
       editedRichMessages.push({ chatId, messageId, richMessage, replyMarkup });
-      if (options.failRichEdits) throw new Error('Telegram rich edit failed');
+      if (options.failRichEdits ||
+          (options.failRichEditsOnce && editedRichMessages.length === 1)) {
+        throw new Error('Telegram rich edit failed');
+      }
     }
   });
   return { bot, dir, sent, richMessages, documents, attempts, actions, providerCalls, events, callbackAnswers, editedMessages, editedRichMessages };
@@ -831,7 +834,44 @@ test('worker retries only failed Telegram delivery and does not repeat command s
   assert.equal(await ctx.bot.stopUpdateWorker({ timeoutMs: 1_000 }), true);
 });
 
-test('worker preserves the order of messages from the same user with concurrent workers', async () => {
+test('worker reprocesses an interrupted generation when only a transient indicator was sent', async () => {
+  const ctx = makeBot();
+  let handlerCalls = 0;
+  ctx.bot.startUpdateWorker(async (update) => {
+    handlerCalls += 1;
+    await ctx.bot.sendMessage(update.message.chat.id, 'Генерируем ответ...', { _transient: true });
+    if (handlerCalls === 1) throw new Error('simulated generation interruption');
+    await ctx.bot.sendMessage(update.message.chat.id, 'Готовый ответ');
+  }, { concurrency: 1, maxAttempts: 3 });
+
+  ctx.bot.enqueueUpdate({ update_id: 7051, message: message('Проверка', 123456, 7051) });
+  await waitFor(() => ctx.bot.getWorkerStats().total === 0, 10_000);
+
+  assert.equal(handlerCalls, 2);
+  assert.equal(ctx.sent.filter((item) => item.text === 'Готовый ответ').length, 1);
+  assert.equal(ctx.sent.filter((item) => item.text === 'Генерируем ответ...').length, 1);
+  assert.equal(ctx.bot.getWorkerStats().deadLettered, 0);
+  await ctx.bot.stopUpdateWorker({ timeoutMs: 1_000 });
+});
+
+test('worker retries a final assistant edit from outbox without calling the provider twice', async () => {
+  const ctx = makeBot({ failRichEditsOnce: true });
+  await ctx.bot.handleMessage(message('/key valid-key'));
+  ctx.bot.startUpdateWorker(async (update) => ctx.bot.handleMessage(update.message), {
+    concurrency: 1,
+    maxAttempts: 3
+  });
+  ctx.bot.enqueueUpdate({ update_id: 7061, message: message('Скажи привет', 123456, 7061) });
+
+  await waitFor(() => ctx.bot.getWorkerStats().total === 0, 10_000);
+
+  assert.equal(ctx.providerCalls.filter((call) => String(call.url).endsWith('/chat/completions')).length, 1);
+  assert.equal(ctx.editedRichMessages.length, 2);
+  assert.equal(ctx.bot.getWorkerStats().deadLettered, 0);
+  await ctx.bot.stopUpdateWorker({ timeoutMs: 1_000 });
+});
+
+test('worker preserves the order of messages from the same user with concurrent workers', async () =>
   const ctx = makeBot();
   ctx.bot.startUpdateWorker(async (update) => ctx.bot.handleMessage(update.message), {
     concurrency: 3,
