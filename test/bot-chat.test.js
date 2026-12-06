@@ -10,11 +10,26 @@ const {
   createBotChat,
   createEncryptedStore,
   normalizeApiBase,
+  formatElapsedDuration,
   markdownToTelegramHtml,
   splitTelegramHtml,
   splitTelegramText,
   telegramHtmlToPlainText
 } = require('../bot-chat');
+
+test('elapsed duration uses minutes and hours in Russian and English', () => {
+  assert.equal(formatElapsedDuration(0), '0 сек.');
+  assert.equal(formatElapsedDuration(59), '59 сек.');
+  assert.equal(formatElapsedDuration(60), '1 мин.');
+  assert.equal(formatElapsedDuration(65), '1 мин. 5 сек.');
+  assert.equal(formatElapsedDuration(120), '2 мин.');
+  assert.equal(formatElapsedDuration(3_661), '1 ч. 1 мин. 1 сек.');
+  assert.equal(formatElapsedDuration(60, 'en'), '1 min');
+  assert.equal(formatElapsedDuration(65, 'en'), '1 min 5 sec');
+  assert.equal(formatElapsedDuration(3_661, 'en'), '1 hr 1 min 1 sec');
+  assert.equal(formatElapsedDuration(-10), '0 сек.');
+  assert.equal(formatElapsedDuration(Number.NaN), '0 сек.');
+});
 
 function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tg-test-bot-'));
@@ -133,6 +148,9 @@ function makeBot(options = {}) {
     editTelegramMessage: async (chatId, messageId, text, replyMarkup) => {
       editedMessages.push({ chatId, messageId, text, replyMarkup });
       events.push({ type: 'edit', text });
+      if (typeof options.editTelegramMessage === 'function') {
+        await options.editTelegramMessage({ chatId, messageId, text, replyMarkup });
+      }
     },
     editTelegramRichMessage: async (chatId, messageId, richMessage, replyMarkup) => {
       editedRichMessages.push({ chatId, messageId, richMessage, replyMarkup });
@@ -631,13 +649,54 @@ test('provider errors fall back to a plain-text status when Rich message deliver
   assert.equal(ctx.bot.store.getUser(123456).chats[0].messages.filter((item) => item.role === 'assistant').length, 0);
 });
 
-test('generation indicator updates elapsed seconds while the answer streams into the same message', async () => {
-  const ctx = makeBot({ fetchDelayMs: 2_300 });
+test('generation indicator formats elapsed time on the five-second cadence in both UI languages', async () => {
+  for (const language of ['ru', 'en']) {
+    const ctx = makeBot({ fetchDelayMs: 6_200 });
+    const user = ctx.bot.store.getUser(123456);
+    user.language = language;
+    ctx.bot.store.save();
+
+    await ctx.bot.handleMessage(message('/key valid-key'));
+    await ctx.bot.handleMessage(message('Подожди несколько секунд.'));
+
+    const prefix = language === 'en' ? 'Generating response...' : 'Генерируем ответ...';
+    const progressEdits = ctx.editedMessages.filter((item) => item.text.startsWith(prefix));
+    assert.ok(progressEdits.length >= 1, 'the timer should update in ' + language);
+    assert.ok(
+      progressEdits.some((item) => language === 'en'
+        ? /\((?:[5-9]|\d{2,}) (?:sec|min)/.test(item.text)
+        : /\((?:[5-9]|\d{2,}) (?:сек\.|мин\.)/.test(item.text)),
+      'the elapsed time should use the selected language and reach five seconds'
+    );
+    assert.match(ctx.editedRichMessages.at(-1).richMessage.markdown, /^Ответ ИИ/);
+  }
+});
+
+test('generation timer sends edits sequentially and coalesces stale ticks', async () => {
+  let activeEdits = 0;
+  let peakActiveEdits = 0;
+  const editStarts = [];
+  const ctx = makeBot({
+    fetchDelayMs: 11_200,
+    editTelegramMessage: async ({ text }) => {
+      activeEdits += 1;
+      peakActiveEdits = Math.max(peakActiveEdits, activeEdits);
+      editStarts.push({ text, at: Date.now() });
+      await new Promise((resolve) => setTimeout(resolve, 5_500));
+      activeEdits -= 1;
+    }
+  });
+
   await ctx.bot.handleMessage(message('/key valid-key'));
-  await ctx.bot.handleMessage(message('Подожди пару секунд.'));
-  const progressEdits = ctx.editedMessages.filter((item) => /^Генерируем ответ\.\.\. \(\d+ сек\.\)$/.test(item.text));
-  assert.ok(progressEdits.length >= 1);
-  assert.ok(progressEdits.some((item) => Number(item.text.match(/\((\d+) сек\.\)/)[1]) >= 1));
+  await ctx.bot.handleMessage(message('Проверь последовательную очередь таймера.'));
+
+  assert.equal(peakActiveEdits, 1, 'only one Telegram status edit may be active at a time');
+  assert.ok(editStarts.length >= 2, 'the latest timer value should be sent after the active edit');
+  assert.ok(editStarts[1].at - editStarts[0].at >= 5_000, 'status edits must never overlap');
+  const firstSeconds = Number(editStarts[0].text.match(/\((\d+) сек\.\)$/)?.[1]);
+  const queuedSeconds = Number(editStarts[1].text.match(/\((\d+) сек\.\)$/)?.[1]);
+  assert.ok(firstSeconds >= 4 && firstSeconds <= 7, 'the first visible update should be around five seconds');
+  assert.ok(queuedSeconds >= 9 && queuedSeconds <= 12, 'intermediate timer ticks should coalesce to the latest value');
   assert.match(ctx.editedRichMessages.at(-1).richMessage.markdown, /^Ответ ИИ/);
 });
 

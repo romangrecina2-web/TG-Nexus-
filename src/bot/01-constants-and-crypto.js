@@ -49,7 +49,27 @@ function uiText(user, ukrainian, english) {
   return user && user.language === 'en' ? english : ukrainian;
 }
 
-function parseEncryptionKey(value) {
+function formatElapsedDuration(totalSeconds, language = 'ru') {
+  const numericSeconds = Number(totalSeconds);
+  const seconds = Number.isFinite(numericSeconds) ? Math.max(0, Math.floor(numericSeconds)) : 0;
+  const english = String(language || '').toLowerCase() === 'en';
+  const labels = english
+    ? { hour: 'hr', minute: 'min', second: 'sec' }
+    : { hour: 'ч.', minute: 'мин.', second: 'сек.' };
+
+  if (seconds < 60) return seconds + ' ' + labels.second;
+
+  const hours = Math.floor(seconds / 3_600);
+  const minutes = Math.floor((seconds % 3_600) / 60);
+  const remainingSeconds = seconds % 60;
+  const parts = [];
+  if (hours) parts.push(hours + ' ' + labels.hour);
+  if (minutes) parts.push(minutes + ' ' + labels.minute);
+  if (remainingSeconds) parts.push(remainingSeconds + ' ' + labels.second);
+  return parts.join(' ');
+}
+
+function parseEncryptionKey(value) {}
   const raw = String(value || '').trim();
   if (/^[a-f0-9]{64}$/i.test(raw)) return Buffer.from(raw, 'hex');
 

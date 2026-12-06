@@ -209,6 +209,7 @@ module.exports = {
   createEncryptedStore,
   createSupabaseRelationalStorage,
   normalizeApiBase,
+  formatElapsedDuration,
   parseEncryptionKey,
   markdownToTelegramHtml,
   splitTelegramHtml,

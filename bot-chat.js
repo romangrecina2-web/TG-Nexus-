@@ -12,6 +12,7 @@ const PROVIDER_ADAPTERS = require('./provider-adapters');
 const PROVIDER_CATALOG = require('./provider-catalog');
 const MODEL_CATALOG = require('./model-catalog');
 const WEB_SEARCH = require('./web-search');
+const { customProviderCredentialId } = require('./provider-credential-id');
 
 const DEFAULT_API_BASE_URL = 'https://openrouter.ai/api/v1';
 const DEFAULT_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b:free';
@@ -52,7 +53,27 @@ function uiText(user, ukrainian, english) {
   return user && user.language === 'en' ? english : ukrainian;
 }
 
-function parseEncryptionKey(value) {
+function formatElapsedDuration(totalSeconds, language = 'ru') {
+  const numericSeconds = Number(totalSeconds);
+  const seconds = Number.isFinite(numericSeconds) ? Math.max(0, Math.floor(numericSeconds)) : 0;
+  const english = String(language || '').toLowerCase() === 'en';
+  const labels = english
+    ? { hour: 'hr', minute: 'min', second: 'sec' }
+    : { hour: 'ч.', minute: 'мин.', second: 'сек.' };
+
+  if (seconds < 60) return seconds + ' ' + labels.second;
+
+  const hours = Math.floor(seconds / 3_600);
+  const minutes = Math.floor((seconds % 3_600) / 60);
+  const remainingSeconds = seconds % 60;
+  const parts = [];
+  if (hours) parts.push(hours + ' ' + labels.hour);
+  if (minutes) parts.push(minutes + ' ' + labels.minute);
+  if (remainingSeconds) parts.push(remainingSeconds + ' ' + labels.second);
+  return parts.join(' ');
+}
+
+function parseEncryptionKey(value) {}
   const raw = String(value || '').trim();
   if (/^[a-f0-9]{64}$/i.test(raw)) return Buffer.from(raw, 'hex');
 
@@ -69,9 +90,304 @@ function createEncryptedStore(options = {}) {
   const dataDir = path.resolve(options.dataDir || path.join(__dirname, 'data'));
   const filePath = path.join(dataDir, 'telegram-bot-store.enc');
   const backupPath = filePath + '.bak';
+  const pendingPath = filePath + '.pending';
+  const primaryMarkerPath = filePath + '.supabase-primary';
+  const importMarkerPath = filePath + '.supabase-import';
   const fsApi = options.fs || fs;
   let state = null;
   let recoveredFromBackup = false;
+  const storageDriver = String(options.storageDriver || process.env.STORAGE_DRIVER || 'local').trim().toLowerCase();
+  if (!['local', 'supabase'].includes(storageDriver)) throw new Error('STORAGE_DRIVER must be either local or supabase.');
+  const remotePrimaryValue = options.remotePrimary !== undefined
+    ? options.remotePrimary === true
+    : String(process.env.SUPABASE_REMOTE_PRIMARY || '').trim().toLowerCase() === 'true';
+  if (remotePrimaryValue && storageDriver !== 'supabase') {
+    throw new Error('SUPABASE_REMOTE_PRIMARY requires STORAGE_DRIVER=supabase.');
+  }
+  const supabaseUrl = String(options.supabaseUrl || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const supabaseProjectHash = supabaseUrl
+    ? crypto.createHash('sha256').update(supabaseUrl).digest('hex')
+    : '';
+  const remoteStorage = storageDriver === 'supabase' ? createSupabaseRelationalStorage({
+    url: options.supabaseUrl || process.env.SUPABASE_URL,
+    serviceRoleKey: options.supabaseServiceRoleKey || process.env.SUPABASE_SERVICE_ROLE_KEY,
+    encryptionKey: options.encryptionKey,
+    fetchImpl: options.storageFetchImpl,
+    apiBaseUrl: options.apiBaseUrl,
+    defaultModel: options.defaultModel
+  }) : null;
+  let remoteInitialized = false;
+  let remotePrimaryReady = false;
+  let pendingJournal = null;
+  let remoteInitPromise = null;
+  const userProxyCache = new WeakMap();
+  const allowEmptyBootstrap = options.allowEmptyBootstrap === true ||
+    String(process.env.SUPABASE_ALLOW_EMPTY_BOOTSTRAP || '').trim().toLowerCase() === 'true';
+  let remoteFlushPromise = null;
+  const dirtyUserIds = new Set();
+  let queueDirty = false;
+  let globalDirty = false;
+  let lastQueueFingerprint = '';
+  let lastGlobalFingerprint = '';
+  let suppressRemoteTracking = false;
+
+  function queueFingerprint(current) {
+    return JSON.stringify([current.queue, current.processedUpdateIds, current.deadLetterUpdates]);
+  }
+
+  function globalFingerprint(current) {
+    return JSON.stringify([current.promocodes, current.adminLogs]);
+  }
+
+  function hasLocalData(current) {
+    return Object.keys(current.users || {}).length > 0 ||
+      (current.queue || []).length > 0 ||
+      (current.processedUpdateIds || []).length > 0 ||
+      (current.deadLetterUpdates || []).length > 0 ||
+      Object.keys(current.promocodes || {}).length > 0 ||
+      (current.adminLogs || []).length > 0;
+  }
+
+  function cloneJson(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function syncDirectory(directory) {
+    try {
+      const dirFd = fsApi.openSync(directory, 'r');
+      try { fsApi.fsyncSync(dirFd); } finally { fsApi.closeSync(dirFd); }
+    } catch {}
+  }
+
+  function atomicWriteText(targetPath, content) {
+    fsApi.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
+    try { fsApi.chmodSync(path.dirname(targetPath), 0o700); } catch {}
+    const tempPath = targetPath + '.' + process.pid + '.' + crypto.randomBytes(6).toString('hex') + '.tmp';
+    try {
+      fsApi.writeFileSync(tempPath, content, { encoding: 'utf8', mode: 0o600, flag: 'wx' });
+      const fileFd = fsApi.openSync(tempPath, 'r');
+      try { fsApi.fsyncSync(fileFd); } finally { fsApi.closeSync(fileFd); }
+      fsApi.renameSync(tempPath, targetPath);
+      try { fsApi.chmodSync(targetPath, 0o600); } catch {}
+      syncDirectory(path.dirname(targetPath));
+    } finally {
+      try { if (fsApi.existsSync(tempPath)) fsApi.unlinkSync(tempPath); } catch {}
+    }
+  }
+
+  function writeEncryptedJsonFile(targetPath, value) {
+    if (!encryptionKey) throw new Error('Encrypted storage is not configured.');
+    const plain = Buffer.from(JSON.stringify(value), 'utf8');
+    if (plain.length > MAX_STORED_BYTES) throw new Error('The pending Supabase journal exceeds the supported size.');
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey, iv);
+    const encrypted = Buffer.concat([cipher.update(plain), cipher.final()]);
+    const packed = JSON.stringify({
+      version: 1,
+      iv: iv.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'),
+      data: encrypted.toString('base64')
+    });
+    if (Buffer.byteLength(packed, 'utf8') > MAX_STORED_BYTES * 2) {
+      throw new Error('The encrypted Supabase journal exceeds the supported size.');
+    }
+    atomicWriteText(targetPath, packed);
+  }
+
+  function readEncryptedJsonFile(sourcePath, label) {
+    if (!encryptionKey) throw new Error('Encrypted storage is not configured.');
+    const packedText = fsApi.readFileSync(sourcePath, 'utf8');
+    if (Buffer.byteLength(packedText, 'utf8') > MAX_STORED_BYTES * 2) throw new Error(label + ' exceeds the supported size.');
+    const packed = JSON.parse(packedText);
+    if (!packed || packed.version !== 1 || !packed.iv || !packed.tag || !packed.data) {
+      throw new Error(label + ' has an invalid encrypted format.');
+    }
+    const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey, Buffer.from(packed.iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(packed.tag, 'base64'));
+    const plain = Buffer.concat([
+      decipher.update(Buffer.from(packed.data, 'base64')),
+      decipher.final()
+    ]).toString('utf8');
+    return JSON.parse(plain);
+  }
+
+  function readRemotePrimaryMarker() {
+    if (!fsApi.existsSync(primaryMarkerPath)) return null;
+    const marker = readEncryptedJsonFile(primaryMarkerPath, 'Supabase primary marker');
+    if (!marker || marker.version !== 1 || marker.driver !== 'supabase' ||
+        !supabaseProjectHash || marker.projectHash !== supabaseProjectHash) {
+      throw new Error('The Supabase primary marker is invalid or belongs to another project. Startup was stopped.');
+    }
+    return marker;
+  }
+
+  function writeRemotePrimaryMarker() {
+    writeEncryptedJsonFile(primaryMarkerPath, {
+      version: 1,
+      driver: 'supabase',
+      projectHash: supabaseProjectHash,
+      initializedAt: Date.now()
+    });
+  }
+
+
+  function readRemoteImportMarker() {
+    if (!fsApi.existsSync(importMarkerPath)) return null;
+    const marker = readEncryptedJsonFile(importMarkerPath, 'Supabase import marker');
+    if (!marker || marker.version !== 1 || marker.driver !== 'supabase' ||
+        marker.phase !== 'importing' || typeof marker.projectHash !== 'string' ||
+        !marker.projectHash || (supabaseProjectHash && marker.projectHash !== supabaseProjectHash)) {
+      throw new Error('The Supabase import marker is invalid or belongs to another project. Startup was stopped.');
+    }
+    return marker;
+  }
+
+  function writeRemoteImportMarker() {
+    writeEncryptedJsonFile(importMarkerPath, {
+      version: 1,
+      driver: 'supabase',
+      phase: 'importing',
+      projectHash: supabaseProjectHash,
+      startedAt: Date.now()
+    });
+  }
+
+  function removeRemoteImportMarker() {
+    try {
+      if (fsApi.existsSync(importMarkerPath)) fsApi.unlinkSync(importMarkerPath);
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') throw error;
+    }
+    syncDirectory(dataDir);
+  }
+
+  function emptyPendingJournal() {
+    return { version: 1, generation: 0, users: {}, queue: null, global: null };
+  }
+
+  function validatePendingJournal(journal) {
+    if (!journal || journal.version !== 1 || !Number.isSafeInteger(journal.generation) ||
+        journal.generation < 0 || !journal.users || typeof journal.users !== 'object' ||
+        Array.isArray(journal.users) ||
+        (journal.queue !== null && (!journal.queue || typeof journal.queue !== 'object' ||
+          !Array.isArray(journal.queue.queue) || !Array.isArray(journal.queue.processedUpdateIds) ||
+          !Array.isArray(journal.queue.deadLetterUpdates))) ||
+        (journal.global !== null && (!journal.global || typeof journal.global !== 'object' ||
+          !journal.global.promocodes || typeof journal.global.promocodes !== 'object' ||
+          Array.isArray(journal.global.promocodes) || !Array.isArray(journal.global.adminLogs)))) {
+      throw new Error('The encrypted Supabase pending journal is invalid. Startup was stopped to avoid data loss.');
+    }
+    return journal;
+  }
+
+  function readPendingJournal() {
+    if (!fsApi.existsSync(pendingPath)) return null;
+    return validatePendingJournal(readEncryptedJsonFile(pendingPath, 'Supabase pending journal'));
+  }
+
+  function hasPendingJournalWork(journal) {
+    return !!journal && (
+      Object.keys(journal.users || {}).length > 0 ||
+      journal.queue !== null ||
+      journal.global !== null
+    );
+  }
+
+  function removePendingJournal() {
+    try {
+      if (fsApi.existsSync(pendingPath)) fsApi.unlinkSync(pendingPath);
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') throw error;
+    }
+    syncDirectory(dataDir);
+  }
+
+  function persistPendingChanges(current) {
+    if (!(dirtyUserIds.size > 0 || queueDirty || globalDirty)) return;
+    const next = pendingJournal ? cloneJson(pendingJournal) : emptyPendingJournal();
+    for (const id of dirtyUserIds) {
+      const user = current.users && current.users[id];
+      if (user) next.users[id] = cloneJson(user);
+    }
+    if (queueDirty) {
+      next.queue = {
+        queue: cloneJson(current.queue || []),
+        processedUpdateIds: cloneJson(current.processedUpdateIds || []),
+        deadLetterUpdates: cloneJson(current.deadLetterUpdates || [])
+      };
+    }
+    if (globalDirty) {
+      next.global = {
+        promocodes: cloneJson(current.promocodes || {}),
+        adminLogs: cloneJson(current.adminLogs || [])
+      };
+    }
+    next.generation += 1;
+    writeEncryptedJsonFile(pendingPath, next);
+    pendingJournal = next;
+    dirtyUserIds.clear();
+    queueDirty = false;
+    globalDirty = false;
+  }
+
+  function applyPendingJournal(current, journal) {
+    if (!journal) return current;
+    for (const [id, user] of Object.entries(journal.users || {})) current.users[id] = cloneJson(user);
+    if (journal.queue) {
+      current.queue = cloneJson(journal.queue.queue);
+      current.processedUpdateIds = cloneJson(journal.queue.processedUpdateIds);
+      current.deadLetterUpdates = cloneJson(journal.queue.deadLetterUpdates);
+    }
+    if (journal.global) {
+      current.promocodes = cloneJson(journal.global.promocodes);
+      current.adminLogs = cloneJson(journal.global.adminLogs);
+    }
+    return current;
+  }
+
+  async function activateRemotePrimary() {
+    if (!remotePrimaryValue || remotePrimaryReady) return;
+    const verifiedSnapshot = await remoteStorage.fetchSnapshot();
+    if (!remoteStorage.hasData(verifiedSnapshot)) {
+      throw new Error('Supabase is still empty after migration. Remote-primary mode requires a verified non-empty database; local storage remains canonical.');
+    }
+    writeRemotePrimaryMarker();
+    remotePrimaryReady = true;
+    removeRemoteImportMarker();
+  }
+
+  async function flushRemotePrimary() {
+    if (!remotePrimaryReady) throw new Error('Supabase remote-primary storage has not been initialized.');
+    if (remoteFlushPromise) return remoteFlushPromise;
+    remoteFlushPromise = (async () => {
+      while (true) {
+        // A nested user mutation can be tracked while an earlier RPC is in flight.
+        // Persist those dirty objects before deciding that the journal is drained.
+        persistPendingChanges(load());
+        if (!hasPendingJournalWork(pendingJournal)) break;
+        const batch = cloneJson(pendingJournal);
+        if (batch.global) await remoteStorage.syncGlobal(batch.global);
+        for (const [userId, user] of Object.entries(batch.users || {})) {
+          await remoteStorage.syncUser(userId, user);
+        }
+        if (batch.queue) await remoteStorage.syncQueue(batch.queue);
+        if (pendingJournal && pendingJournal.generation === batch.generation) {
+          removePendingJournal();
+          pendingJournal = null;
+        }
+      }
+      const current = load();
+      current.storageMeta = {
+        driver: 'supabase',
+        version: 1,
+        pendingRemoteSync: false,
+        lastRemoteSyncAt: Date.now()
+      };
+      return true;
+    })().finally(() => { remoteFlushPromise = null; });
+    return remoteFlushPromise;
+  }
+
 
   function decodeStoreFile(sourcePath) {
     const packedText = fsApi.readFileSync(sourcePath, 'utf8');
@@ -134,8 +450,36 @@ function createEncryptedStore(options = {}) {
     return state;
   }
 
+
+  function trackRemoteChanges(current) {
+    if (!remoteStorage || !remoteInitialized || suppressRemoteTracking) return;
+    const nextQueueFingerprint = queueFingerprint(current);
+    const nextGlobalFingerprint = globalFingerprint(current);
+    if (nextQueueFingerprint !== lastQueueFingerprint) {
+      queueDirty = true;
+      lastQueueFingerprint = nextQueueFingerprint;
+    }
+    if (nextGlobalFingerprint !== lastGlobalFingerprint) {
+      globalDirty = true;
+      lastGlobalFingerprint = nextGlobalFingerprint;
+    }
+  }
+
   function save() {
     const current = load();
+    if (remoteStorage && remoteInitialized && !suppressRemoteTracking) {
+      current.storageMeta = {
+        driver: 'supabase',
+        version: 1,
+        pendingRemoteSync: true,
+        lastRemoteSyncAt: Number(current.storageMeta && current.storageMeta.lastRemoteSyncAt) || 0
+      };
+    }
+    if (remotePrimaryReady && !suppressRemoteTracking) {
+      trackRemoteChanges(current);
+      persistPendingChanges(current);
+      return true;
+    }
     const plain = Buffer.from(JSON.stringify(current), 'utf8');
     if (plain.length > MAX_STORED_BYTES) throw new Error('Encrypted storage is full.');
 
@@ -171,6 +515,224 @@ function createEncryptedStore(options = {}) {
     } finally {
       try { if (fsApi.existsSync(tempPath)) fsApi.unlinkSync(tempPath); } catch {}
     }
+
+    trackRemoteChanges(current);
+    return true;
+  }
+
+  function saveLocalOnly() {
+    if (remotePrimaryReady) return true;
+    suppressRemoteTracking = true;
+    try { save(); } finally { suppressRemoteTracking = false; }
+    return true;
+  }
+
+  async function initializeStorage() {
+    if (!remoteStorage) {
+      if (readRemotePrimaryMarker()) {
+        throw new Error('Supabase is marked as the primary store. Configure STORAGE_DRIVER=supabase and SUPABASE_REMOTE_PRIMARY=true.');
+      }
+      if (readRemoteImportMarker()) {
+        throw new Error('A partial Supabase import is in progress. Local-only fallback is blocked; configure Supabase to resume safely.');
+      }
+      return load();
+    }
+    if (remoteInitialized) return load();
+    if (remoteInitPromise) return remoteInitPromise;
+
+    remoteInitPromise = (async () => {
+      const primaryMarker = readRemotePrimaryMarker();
+      const importMarker = readRemoteImportMarker();
+      if (primaryMarker && !remotePrimaryValue) {
+        throw new Error('Supabase is marked as the primary store. Set SUPABASE_REMOTE_PRIMARY=true; local fallback is blocked.');
+      }
+
+      if (primaryMarker) {
+        const remoteSnapshot = await remoteStorage.fetchSnapshot();
+        if (!remoteStorage.hasData(remoteSnapshot)) {
+          throw new Error('Supabase primary marker exists but the database is empty. Refusing to restore stale local data.');
+        }
+        state = remoteStorage.fromSnapshot(remoteSnapshot);
+        state.storageMeta = {
+          driver: 'supabase',
+          version: 1,
+          pendingRemoteSync: false,
+          lastRemoteSyncAt: Date.now()
+        };
+        remoteInitialized = true;
+        remotePrimaryReady = true;
+        pendingJournal = readPendingJournal();
+        applyPendingJournal(state, pendingJournal);
+        lastQueueFingerprint = queueFingerprint(state);
+        lastGlobalFingerprint = globalFingerprint(state);
+        await flushRemotePrimary();
+        removeRemoteImportMarker();
+        return state;
+      }
+
+      if (importMarker && !remotePrimaryValue) {
+        throw new Error('A partial Supabase import is recorded. Set SUPABASE_REMOTE_PRIMARY=true to resume it safely.');
+      }
+
+      if (fsApi.existsSync(pendingPath)) {
+        throw new Error('A Supabase pending journal exists without its primary marker. Startup was stopped for manual recovery.');
+      }
+
+      const local = load();
+      const localHasData = hasLocalData(local);
+      const remoteSnapshot = await remoteStorage.fetchSnapshot();
+      const remoteHasData = remoteStorage.hasData(remoteSnapshot);
+
+      if (importMarker) {
+        if (!localHasData) {
+          throw new Error('A partial Supabase import is recorded but the original local snapshot is missing or empty. Startup was stopped for manual recovery.');
+        }
+        remoteInitialized = true;
+        for (const userId of Object.keys(local.users || {})) dirtyUserIds.add(userId);
+        queueDirty = true;
+        globalDirty = true;
+        lastQueueFingerprint = queueFingerprint(local);
+        lastGlobalFingerprint = globalFingerprint(local);
+        await flushStorage();
+        await activateRemotePrimary();
+        removeRemoteImportMarker();
+        return state;
+      }
+
+      if (remoteHasData) {
+        if (localHasData && (!local.storageMeta || local.storageMeta.driver !== 'supabase')) {
+          throw new Error(
+            'Both local encrypted storage and Supabase contain data, but no completed migration marker exists. ' +
+            'Startup was stopped to avoid overwriting either copy.'
+          );
+        }
+
+        remoteInitialized = true;
+        if (localHasData && local.storageMeta.pendingRemoteSync === true) {
+          if (remotePrimaryValue) writeRemoteImportMarker();
+          for (const userId of Object.keys(local.users || {})) dirtyUserIds.add(userId);
+          queueDirty = true;
+          globalDirty = true;
+          lastQueueFingerprint = queueFingerprint(local);
+          lastGlobalFingerprint = globalFingerprint(local);
+          await flushStorage();
+          await activateRemotePrimary();
+          return state;
+        }
+
+        state = remoteStorage.fromSnapshot(remoteSnapshot);
+        state.storageMeta = {
+          driver: 'supabase',
+          version: 1,
+          pendingRemoteSync: false,
+          lastRemoteSyncAt: Number(local.storageMeta && local.storageMeta.lastRemoteSyncAt) || Date.now()
+        };
+        lastQueueFingerprint = queueFingerprint(state);
+        lastGlobalFingerprint = globalFingerprint(state);
+        if (!remotePrimaryValue) saveLocalOnly();
+        await activateRemotePrimary();
+        return state;
+      }
+
+      const localSnapshotExists = fsApi.existsSync(filePath) || fsApi.existsSync(backupPath);
+      if (!localHasData && !localSnapshotExists && !allowEmptyBootstrap) {
+        throw new Error(
+          'Supabase is empty and no local encrypted snapshot exists. ' +
+          'Set SUPABASE_ALLOW_EMPTY_BOOTSTRAP=true only after confirming this is a new empty deployment.'
+        );
+      }
+
+      if (remotePrimaryValue && localHasData) writeRemoteImportMarker();
+      remoteInitialized = true;
+      if (localHasData) {
+        for (const userId of Object.keys(local.users || {})) dirtyUserIds.add(userId);
+        queueDirty = true;
+        globalDirty = true;
+        lastQueueFingerprint = queueFingerprint(local);
+        lastGlobalFingerprint = globalFingerprint(local);
+        await flushStorage();
+      }
+      state.storageMeta = {
+        driver: 'supabase',
+        version: 1,
+        pendingRemoteSync: false,
+        lastRemoteSyncAt: Number(state.storageMeta && state.storageMeta.lastRemoteSyncAt) || Date.now()
+      };
+      lastQueueFingerprint = queueFingerprint(state);
+      lastGlobalFingerprint = globalFingerprint(state);
+      if (!remotePrimaryValue) saveLocalOnly();
+      await activateRemotePrimary();
+      return state;
+    })();
+
+    try {
+      return await remoteInitPromise;
+    } finally {
+      remoteInitPromise = null;
+    }
+  }
+
+  async function flushStorage() {
+    if (!remoteStorage) return true;
+    if (remotePrimaryReady) return flushRemotePrimary();
+    if (!remoteInitialized) {
+      throw new Error('Supabase storage has not been initialized.');
+    }
+    if (remoteFlushPromise) return remoteFlushPromise;
+
+    remoteFlushPromise = (async () => {
+      while (dirtyUserIds.size || queueDirty || globalDirty) {
+        const userIds = [...dirtyUserIds];
+        userIds.forEach((id) => dirtyUserIds.delete(id));
+        const writeQueue = queueDirty;
+        const writeGlobal = globalDirty;
+        queueDirty = false;
+        globalDirty = false;
+
+        try {
+          if (writeGlobal) {
+            const current = load();
+            await remoteStorage.syncGlobal({
+              promocodes: cloneJson(current.promocodes || {}),
+              adminLogs: cloneJson(current.adminLogs || [])
+            });
+          }
+
+          for (const userId of userIds) {
+            const current = load();
+            const user = current.users[userId];
+            if (user) await remoteStorage.syncUser(userId, cloneJson(user));
+          }
+
+          if (writeQueue) {
+            const current = load();
+            await remoteStorage.syncQueue({
+              queue: cloneJson(current.queue || []),
+              processedUpdateIds: cloneJson(current.processedUpdateIds || []),
+              deadLetterUpdates: cloneJson(current.deadLetterUpdates || [])
+            });
+          }
+        } catch (error) {
+          userIds.forEach((id) => dirtyUserIds.add(id));
+          if (writeQueue) queueDirty = true;
+          if (writeGlobal) globalDirty = true;
+          throw error;
+        }
+      }
+
+      const current = load();
+      current.storageMeta = {
+        driver: 'supabase',
+        version: 1,
+        pendingRemoteSync: false,
+        lastRemoteSyncAt: Date.now()
+      };
+      if (!remotePrimaryValue) saveLocalOnly();
+      return true;
+    })().finally(() => {
+      remoteFlushPromise = null;
+    });
+    return remoteFlushPromise;
   }
 
   function queueUserKey(update, updateId) {
@@ -266,21 +828,30 @@ function createEncryptedStore(options = {}) {
     const item = queueItem(updateId);
     if (!item) throw new Error('The queued Telegram update no longer exists.');
     const index = item.outbox.length;
+    const supportedKind = ['document', 'rich_message', 'edit_message', 'edit_rich_message'];
+    const requestedKind = String(message.kind || '');
     const entry = {
       chatId: message.chatId,
-      kind: message.kind === 'document' ? 'document' :
-        (message.kind === 'rich_message' ? 'rich_message' : 'message'),
+      kind: supportedKind.includes(requestedKind) ? requestedKind : 'message',
       text: String(message.text == null ? '' : message.text),
       options: message.options || {},
       status: 'pending',
       createdAt: Date.now()
     };
+    if (entry.kind === 'edit_message' || entry.kind === 'edit_rich_message') {
+      const messageId = Number(message.messageId);
+      if (!Number.isSafeInteger(messageId) || messageId <= 0) {
+        throw new TypeError('A valid Telegram message ID is required for an edit operation.');
+      }
+      entry.messageId = messageId;
+      if (message.replyMarkup != null) entry.replyMarkup = message.replyMarkup;
+    }
     if (entry.kind === 'document') {
       entry.fileName = String(message.fileName || 'code.txt').slice(0, 120);
       entry.mimeType = String(message.mimeType || 'text/plain; charset=utf-8').slice(0, 100);
       entry.caption = String(message.caption || '').slice(0, 900);
       entry.contentBase64 = String(message.contentBase64 || '');
-    } else if (entry.kind === 'rich_message') {
+    } else if (entry.kind === 'rich_message' || entry.kind === 'edit_rich_message') {
       if (!message.richMessage || typeof message.richMessage !== 'object' ||
           Array.isArray(message.richMessage)) {
         throw new TypeError('A valid Telegram Rich Message is required.');
@@ -292,14 +863,50 @@ function createEncryptedStore(options = {}) {
     return { index };
   }
 
+  function isLegacyGenerationIndicator(entry) {
+    if (!entry || entry.kind !== 'message') return false;
+    return /^(?:Генерируем ответ|Generating response)\.\.\.\s*\(\d+\s*(?:сек\.?|sec\.?)\)$/i
+      .test(String(entry.text || '').trim());
+  }
+
   function getOutboxState(updateId) {
     const item = queueItem(updateId);
     if (!item) return { exists: false, pending: [] };
     return {
-      exists: item.outbox.length > 0,
+      exists: item.outbox.some((entry) =>
+        entry.status !== 'discarded' && !isLegacyGenerationIndicator(entry)),
       pending: item.outbox.map((entry, index) => ({ ...entry, index }))
-        .filter((entry) => entry.status === 'pending')
+        .filter((entry) => entry.status === 'pending' && !isLegacyGenerationIndicator(entry))
     };
+  }
+
+  function getGenerationIndicator(updateId) {
+    const item = queueItem(updateId);
+    const indicator = item && item.generationIndicator;
+    if (!indicator || !Number.isSafeInteger(Number(indicator.messageId)) ||
+        !Number.isSafeInteger(Number(indicator.chatId))) return null;
+    return { chatId: Number(indicator.chatId), messageId: Number(indicator.messageId) };
+  }
+
+  function setGenerationIndicator(updateId, indicator) {
+    const item = queueItem(updateId);
+    if (!item) throw new Error('The queued Telegram update no longer exists.');
+    const chatId = Number(indicator && indicator.chatId);
+    const messageId = Number(indicator && indicator.messageId);
+    if (!Number.isSafeInteger(chatId) || !Number.isSafeInteger(messageId) || messageId <= 0) {
+      throw new TypeError('A valid Telegram generation indicator is required.');
+    }
+    item.generationIndicator = { chatId, messageId, updatedAt: Date.now() };
+    save();
+    return true;
+  }
+
+  function clearGenerationIndicator(updateId) {
+    const item = queueItem(updateId);
+    if (!item || !item.generationIndicator) return false;
+    delete item.generationIndicator;
+    save();
+    return true;
   }
 
   function markOutboxDelivered(updateId, index) {
@@ -393,9 +1000,48 @@ function createEncryptedStore(options = {}) {
     };
   }
 
+
+  function wrapUserForRemotePrimary(userId, value) {
+    if (!remotePrimaryReady || !value || typeof value !== 'object') return value;
+    const array = Array.isArray(value);
+    const prototype = Object.getPrototypeOf(value);
+    if (!array && prototype !== Object.prototype && prototype !== null) return value;
+    const cached = userProxyCache.get(value);
+    if (cached) return cached;
+    const proxy = new Proxy(value, {
+      get(target, property, receiver) {
+        return wrapUserForRemotePrimary(userId, Reflect.get(target, property, receiver));
+      },
+      set(target, property, nextValue) {
+        const previous = Reflect.get(target, property, target);
+        const changed = !Object.is(previous, nextValue);
+        const saved = Reflect.set(target, property, nextValue, target);
+        if (saved && changed) dirtyUserIds.add(String(userId));
+        return saved;
+      },
+      deleteProperty(target, property) {
+        const existed = Object.prototype.hasOwnProperty.call(target, property);
+        const deleted = Reflect.deleteProperty(target, property);
+        if (deleted && existed) dirtyUserIds.add(String(userId));
+        return deleted;
+      },
+      defineProperty(target, property, descriptor) {
+        const defined = Reflect.defineProperty(target, property, descriptor);
+        if (defined) dirtyUserIds.add(String(userId));
+        return defined;
+      }
+    });
+    userProxyCache.set(value, proxy);
+    return proxy;
+  }
+
   function getUser(userId) {
     const current = load();
     const id = String(userId);
+    const existed = !!current.users[id];
+    const snapshotBeforeNormalization = remotePrimaryReady && existed
+      ? JSON.stringify(current.users[id])
+      : null;
     if (!current.users[id]) {
       current.users[id] = {
         apiKey: '',
@@ -444,6 +1090,11 @@ function createEncryptedStore(options = {}) {
         if (!Number.isFinite(Number(item.createdAt))) item.createdAt = Number(chat.createdAt) || Date.now();
       });
     }
+    if (remotePrimaryReady) {
+      if (!existed || JSON.stringify(user) !== snapshotBeforeNormalization) dirtyUserIds.add(id);
+      return wrapUserForRemotePrimary(id, user);
+    }
+    dirtyUserIds.add(id);
     return user;
   }
 
@@ -645,6 +1296,9 @@ function createEncryptedStore(options = {}) {
     claimNextUpdate,
     appendOutbox,
     getOutboxState,
+    getGenerationIndicator,
+    setGenerationIndicator,
+    clearGenerationIndicator,
     markOutboxDelivered,
     discardOutbox,
     completeUpdate,
@@ -658,7 +1312,25 @@ function createEncryptedStore(options = {}) {
     createPromoCode,
     disablePromoCode,
     listPromoCodes,
-    redeemPromoCode
+    redeemPromoCode,
+    initialize: initializeStorage,
+    flush: flushStorage,
+    isRemote: !!remoteStorage,
+    isRemotePrimary: remotePrimaryValue,
+    isRemotePrimaryActive: () => remotePrimaryReady,
+    exportState: () => cloneJson(load()),
+    replaceState(next) {
+      if (!next || next.version !== 1 || !next.users || typeof next.users !== 'object' ||
+          Array.isArray(next.users)) {
+        throw new TypeError('Invalid TG Nexus storage state.');
+      }
+      state = cloneJson(next);
+      for (const userId of Object.keys(state.users)) dirtyUserIds.add(userId);
+      queueDirty = true;
+      globalDirty = true;
+      save();
+      return true;
+    }
   };
 
 }function normalizeApiBase(value) {
@@ -948,11 +1620,15 @@ function createBotChat(options = {}) {
 
   async function sendTelegramMessage(chatId, text, sendOptions = {}) {
     const context = updateContext.getStore();
-    const effectiveOptions = optionsForCurrentTopic(sendOptions);
-    if (!context || !Number.isSafeInteger(context.updateId)) {
+    const transient = sendOptions && sendOptions._transient === true;
+    const telegramOptions = { ...(sendOptions || {}) };
+    delete telegramOptions._transient;
+    const effectiveOptions = optionsForCurrentTopic(telegramOptions);
+    if (transient || !context || !Number.isSafeInteger(context.updateId)) {
       return rawSendTelegramMessage(chatId, text, effectiveOptions);
     }
     const queued = store.appendOutbox(context.updateId, { chatId, text, options: effectiveOptions });
+    if (typeof store.flush === 'function') await store.flush();
     let sent;
     try {
       sent = await rawSendTelegramMessage(chatId, text, effectiveOptions);
@@ -961,11 +1637,13 @@ function createBotChat(options = {}) {
       // discard the rejected variant so the worker does not retry invalid markup forever.
       if (isTelegramHtmlParseError(error)) {
         store.discardOutbox(context.updateId, queued.index);
+        if (typeof store.flush === 'function') await store.flush();
       }
       error.telegramDeliveryFailure = true;
       throw error;
     }
     store.markOutboxDelivered(context.updateId, queued.index);
+    if (typeof store.flush === 'function') await store.flush();
     return sent;
   }
 
@@ -981,6 +1659,7 @@ function createBotChat(options = {}) {
       richMessage,
       options: effectiveOptions
     });
+    if (typeof store.flush === 'function') await store.flush();
     let sent;
     try {
       sent = await rawSendTelegramRichMessage(chatId, richMessage, effectiveOptions);
@@ -989,6 +1668,7 @@ function createBotChat(options = {}) {
       throw error;
     }
     store.markOutboxDelivered(context.updateId, queued.index);
+    if (typeof store.flush === 'function') await store.flush();
     return sent;
   }
   const rateBuckets = new Map();
@@ -1148,6 +1828,62 @@ function createBotChat(options = {}) {
       ...(replyMarkup ? { reply_markup: replyMarkup } : {})
     }));
 
+  function isTelegramMessageNotModified(error) {
+    return /message is not modified/i.test(String(error && error.message || error || ''));
+  }
+
+  function isTelegramEditUnavailable(error) {
+    const description = String(error && (error.telegramDescription || error.message) || error || '');
+    return isTelegramHtmlParseError(error) ||
+      /message to edit not found|message can't be edited|message cannot be edited|message_id_invalid/i.test(description);
+  }
+
+  async function persistTelegramEdit(chatId, messageId, content, replyMarkup, rich = false) {
+    const context = updateContext.getStore();
+    const edit = () => rich
+      ? editTelegramRichMessage(chatId, messageId, content, replyMarkup)
+      : editTelegramMessage(chatId, messageId, content, replyMarkup);
+    if (!context || !Number.isSafeInteger(context.updateId)) {
+      await edit();
+      return true;
+    }
+
+    const queued = store.appendOutbox(context.updateId, {
+      chatId,
+      kind: rich ? 'edit_rich_message' : 'edit_message',
+      messageId,
+      text: rich ? '' : String(content == null ? '' : content),
+      ...(rich ? { richMessage: content } : {}),
+      ...(replyMarkup ? { replyMarkup } : {})
+    });
+    if (typeof store.flush === 'function') await store.flush();
+    try {
+      await edit();
+    } catch (error) {
+      if (isTelegramMessageNotModified(error)) {
+        // Telegram already applied this exact edit before the previous attempt was interrupted.
+      } else if (isTelegramEditUnavailable(error)) {
+        store.discardOutbox(context.updateId, queued.index);
+        if (typeof store.flush === 'function') await store.flush();
+        return false;
+      } else {
+        error.telegramDeliveryFailure = true;
+        throw error;
+      }
+    }
+    store.markOutboxDelivered(context.updateId, queued.index);
+    if (typeof store.flush === 'function') await store.flush();
+    return true;
+  }
+
+  async function clearGenerationIndicatorForCurrentUpdate() {
+    const context = updateContext.getStore();
+    if (!context || !Number.isSafeInteger(context.updateId) ||
+        typeof store.clearGenerationIndicator !== 'function') return;
+    store.clearGenerationIndicator(context.updateId);
+    if (typeof store.flush === 'function') await store.flush();
+  }
+
   async function sendTelegramDocument(chatId, document) {
     const packet = {
       fileName: String(document.fileName || 'code.txt').slice(0, 120),
@@ -1159,6 +1895,7 @@ function createBotChat(options = {}) {
     const effectiveOptions = optionsForCurrentTopic();
     if (!context || !Number.isSafeInteger(context.updateId)) return rawSendTelegramDocument(chatId, packet, effectiveOptions);
     const queued = store.appendOutbox(context.updateId, { chatId, kind: 'document', options: effectiveOptions, ...packet });
+    if (typeof store.flush === 'function') await store.flush();
     let sent;
     try {
       sent = await rawSendTelegramDocument(chatId, packet, effectiveOptions);
@@ -1167,6 +1904,7 @@ function createBotChat(options = {}) {
       throw error;
     }
     store.markOutboxDelivered(context.updateId, queued.index);
+    if (typeof store.flush === 'function') await store.flush();
     return sent;
   }
 
@@ -1224,48 +1962,145 @@ function createBotChat(options = {}) {
     return lastSent;
   }
 
-  async function startGenerationIndicator(chatId) {
-    const startedAt = Date.now();
-    const sent = await sendTelegramMessage(chatId, 'Генерируем ответ... (0 сек.)');
-    const messageId = sent && Number.isSafeInteger(Number(sent.message_id))
-      ? Number(sent.message_id)
+  async function startGenerationIndicator(chatId, language = 'ru') {
+    const english = String(language || '').toLowerCase() === 'en';
+    const generatingLabel = english ? 'Generating response...' : 'Генерируем ответ...';
+    const continuationLabel = english ? '\n\n…Still generating…' : '\n\n…Продолжаю генерацию…';
+    const initialStatusText = generatingLabel + ' (' + formatElapsedDuration(0, language) + ')';
+    const startedAt = process.hrtime.bigint();
+    const context = updateContext.getStore();
+    const previous = context && Number.isSafeInteger(context.updateId) &&
+      typeof store.getGenerationIndicator === 'function'
+      ? store.getGenerationIndicator(context.updateId)
       : null;
+    let messageId = null;
+
+    if (previous && String(previous.chatId) === String(chatId)) {
+      try {
+        await editTelegramMessage(chatId, previous.messageId, initialStatusText);
+        messageId = previous.messageId;
+      } catch (error) {
+        if (isTelegramMessageNotModified(error)) messageId = previous.messageId;
+      }
+    }
+
+    if (!messageId) {
+      const sent = await sendTelegramMessage(chatId, initialStatusText, { _transient: true });
+      messageId = sent && Number.isSafeInteger(Number(sent.message_id))
+        ? Number(sent.message_id)
+        : null;
+    }
+
+    if (messageId && context && Number.isSafeInteger(context.updateId) &&
+        typeof store.setGenerationIndicator === 'function') {
+      try {
+        store.setGenerationIndicator(context.updateId, { chatId, messageId });
+        if (typeof store.flush === 'function') await store.flush();
+      } catch {
+        try { await deleteTelegramMessage(chatId, messageId); } catch {}
+        messageId = null;
+      }
+    }
+
     let stopped = false;
-    let editing = false;
-    let editInFlight = Promise.resolve();
+    let nextStatusEditAt = 0;
+    let consecutiveStatusEditFailures = 0;
     let streamedText = '';
-    let lastRenderedText = '';
+    let desiredStatusText = initialStatusText;
+    let lastSentStatusText = desiredStatusText;
+    let statusEditInFlight = false;
+    let statusEditPromise = null;
+    let statusFlushTimer = null;
     const previewLimit = 3_800;
 
-    const elapsedSeconds = () => Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    const elapsedSeconds = () => Math.max(0, Number((process.hrtime.bigint() - startedAt) / 1_000_000_000n));
     const editStatus = async (text, replyMarkup) => {
       if (!messageId) return false;
+      const requestStartedAt = Date.now();
       try {
         await editTelegramMessage(chatId, messageId, text, replyMarkup);
+        const durationMs = Math.max(0, Date.now() - requestStartedAt);
+        consecutiveStatusEditFailures = 0;
+        if (nextStatusEditAt <= Date.now()) nextStatusEditAt = 0;
+        if (durationMs >= 1_500) {
+          console.warn('Telegram generation timer edit was slow.', {
+            durationMs,
+            elapsedSeconds: elapsedSeconds()
+          });
+        }
         return true;
-      } catch {
+      } catch (error) {
+        if (isTelegramMessageNotModified(error)) {
+          consecutiveStatusEditFailures = 0;
+          nextStatusEditAt = 0;
+          return true;
+        }
+        const errorCode = Number(error && (error.telegramErrorCode || error.status)) || null;
+        const retryAfterMs = Math.max(0, Number(error && error.retryAfterSeconds) || 0) * 1_000;
+        consecutiveStatusEditFailures += 1;
+        const exponentialBackoffMs = Math.min(
+          10_000,
+          1_000 * (2 ** Math.min(consecutiveStatusEditFailures - 1, 3))
+        );
+        const backoffMs = Math.max(retryAfterMs, exponentialBackoffMs);
+        nextStatusEditAt = Math.max(nextStatusEditAt, Date.now() + backoffMs);
+        console.warn('Telegram generation timer edit failed.', {
+          errorCode,
+          retryAfterMs,
+          backoffMs,
+          elapsedSeconds: elapsedSeconds()
+        });
         return false;
       }
     };
     const buildLiveText = () => {
-      const seconds = elapsedSeconds();
-      if (!streamedText) return 'Генерируем ответ... (' + seconds + ' сек.)';
+      const elapsedLabel = formatElapsedDuration(elapsedSeconds(), language);
+      if (!streamedText) return generatingLabel + ' (' + elapsedLabel + ')';
       const preview = streamedText.slice(0, previewLimit);
       const continuation = streamedText.length > previewLimit
-        ? '\n\n…Продолжаю генерацию…'
+        ? continuationLabel
         : '';
-      return preview + continuation + '\n\n⏳ ' + seconds + ' сек.';
+      return preview + continuation + '\n\n⏳ ' + elapsedLabel;
+    };
+
+    const flushStatusEditQueue = async () => {
+      if (stopped || !messageId || statusEditInFlight ||
+          !desiredStatusText || desiredStatusText === lastSentStatusText) return;
+      if (Date.now() < nextStatusEditAt) return;
+
+      const textToSend = desiredStatusText;
+      statusEditInFlight = true;
+      try {
+        if (await editStatus(textToSend)) lastSentStatusText = textToSend;
+      } finally {
+        statusEditInFlight = false;
+      }
+    };
+
+    const scheduleStatusEdit = () => {
+      if (stopped || !messageId || statusEditPromise || statusFlushTimer ||
+          !desiredStatusText || desiredStatusText === lastSentStatusText) return;
+
+      const delayMs = Math.max(0, nextStatusEditAt - Date.now());
+      statusFlushTimer = setTimeout(() => {
+        statusFlushTimer = null;
+        if (stopped) return;
+
+        statusEditPromise = flushStatusEditQueue().finally(() => {
+          statusEditPromise = null;
+          if (!stopped && desiredStatusText !== lastSentStatusText) {
+            scheduleStatusEdit();
+          }
+        });
+      }, delayMs);
+      if (typeof statusFlushTimer.unref === 'function') statusFlushTimer.unref();
     };
 
     const timer = setInterval(() => {
-      if (stopped || editing || !messageId) return;
-      const liveText = buildLiveText();
-      if (liveText === lastRenderedText) return;
-      editing = true;
-      editInFlight = editStatus(liveText)
-        .then((ok) => { if (ok) lastRenderedText = liveText; })
-        .finally(() => { editing = false; });
-    }, 1_000);
+      if (stopped || !messageId) return;
+      desiredStatusText = buildLiveText();
+      scheduleStatusEdit();
+    }, 5_000);
     if (typeof timer.unref === 'function') timer.unref();
 
     return {
@@ -1281,38 +2116,50 @@ function createBotChat(options = {}) {
       async finish(finalText) {
         stopped = true;
         clearInterval(timer);
-        await editInFlight;
+        if (statusFlushTimer) {
+          clearTimeout(statusFlushTimer);
+          statusFlushTimer = null;
+        }
+        if (statusEditPromise) await statusEditPromise;
         const seconds = elapsedSeconds();
         if (!messageId) {
           if (finalText) await sendText(chatId, finalText);
+          await clearGenerationIndicatorForCurrentUpdate();
           return seconds;
         }
         if (finalText) {
-          if (!(await editStatus(finalText))) await sendText(chatId, finalText);
+          const edited = await persistTelegramEdit(chatId, messageId, finalText, null, false);
+          if (!edited) await sendText(chatId, finalText);
         } else {
           try {
             await deleteTelegramMessage(chatId, messageId);
           } catch {
-            await editStatus('Ответ готов за ' + seconds + ' сек.');
+            await editStatus((english ? 'Answer ready in ' : 'Ответ готов за ') + formatElapsedDuration(seconds, language) + '.');
           }
         }
+        await clearGenerationIndicatorForCurrentUpdate();
         return seconds;
       },
       async finishRich(richMessage) {
         stopped = true;
         clearInterval(timer);
-        await editInFlight;
+        if (statusFlushTimer) {
+          clearTimeout(statusFlushTimer);
+          statusFlushTimer = null;
+        }
+        if (statusEditPromise) await statusEditPromise;
         const seconds = elapsedSeconds();
         if (!messageId) {
           await sendTelegramRichMessage(chatId, richMessage);
+          await clearGenerationIndicatorForCurrentUpdate();
           return seconds;
         }
-        try {
-          await editTelegramRichMessage(chatId, messageId, richMessage);
-        } catch {
+        const edited = await persistTelegramEdit(chatId, messageId, richMessage, null, true);
+        if (!edited) {
           try { await deleteTelegramMessage(chatId, messageId); } catch {}
           await sendTelegramRichMessage(chatId, richMessage);
         }
+        await clearGenerationIndicatorForCurrentUpdate();
         return seconds;
       }
     };
@@ -1554,8 +2401,104 @@ const pendingAdminInput = new Map();
     return (activeChat(user) || {}).model || user.model || defaultModelForUser(user) || uiText(user, 'не вибрана', 'not selected');
   }
 
+  const MAX_PROVIDER_API_KEYS = 15;
+
+  function normalizedProviderCredentialId(value) {
+    const id = String(value || 'custom').trim().toLowerCase();
+    return id && id.length <= 64 && /^[a-z0-9][a-z0-9._-]*$/.test(id) ? id : 'custom';
+  }
+
+  function providerCredentialId(user) {
+    const base = normalizeApiBase(user.apiBaseUrl || apiBaseUrl);
+    const configuredId = normalizedProviderCredentialId(user.apiProviderId);
+    const configuredProvider = findProviderById(configuredId);
+    if (configuredProvider && normalizeApiBase(configuredProvider.url) === base) return configuredProvider.id;
+    const providerByUrl = findProviderByUrl(base);
+    if (providerByUrl) return providerByUrl.id;
+    return customProviderCredentialId(base);
+  }
+
+  function trimProviderApiKeys(user) {
+    const entries = Object.entries(user.providerApiKeys || {});
+    if (entries.length <= MAX_PROVIDER_API_KEYS) return [];
+    entries.sort((left, right) =>
+      (Number(left[1].savedAt) || 0) - (Number(right[1].savedAt) || 0) ||
+      left[0].localeCompare(right[0]));
+    const removed = entries.slice(0, entries.length - MAX_PROVIDER_API_KEYS).map(([id]) => id);
+    for (const id of removed) delete user.providerApiKeys[id];
+    if (removed.includes(providerCredentialId(user))) user.apiKey = '';
+    return removed;
+  }
+
+  function normalizeProviderApiKeys(user) {
+    const source = user.providerApiKeys && typeof user.providerApiKeys === 'object' &&
+      !Array.isArray(user.providerApiKeys) ? user.providerApiKeys : {};
+    const activeId = providerCredentialId(user);
+    const normalized = {};
+    for (const [rawId, rawEntry] of Object.entries(source)) {
+      const normalizedId = normalizedProviderCredentialId(rawId);
+      // Legacy snapshots stored only one credential under "custom". It belongs
+      // to the currently configured custom endpoint and is migrated on read.
+      const id = normalizedId === 'custom' && activeId !== 'custom' ? activeId : normalizedId;
+      const key = typeof rawEntry === 'string' ? rawEntry : rawEntry && rawEntry.key;
+      if (typeof key !== 'string' || !key.trim() || key.length > 2_048 || /\s/.test(key)) continue;
+      const savedAt = typeof rawEntry === 'object' && rawEntry
+        ? Math.max(0, Number(rawEntry.savedAt) || Number(rawEntry.lastUsedAt) || Number(rawEntry.updatedAt) || 0) : 0;
+      if (!normalized[id] || savedAt >= normalized[id].savedAt) {
+        normalized[id] = { key, savedAt };
+      }
+    }
+
+    if (typeof user.apiKey === 'string' && user.apiKey.trim() &&
+        user.apiKey.length <= 2_048 && !/\s/.test(user.apiKey)) {
+      const previous = normalized[activeId];
+      if (!previous || previous.key !== user.apiKey) {
+        normalized[activeId] = { key: user.apiKey, savedAt: Date.now() };
+      }
+    }
+    user.apiProviderId = activeId;
+    user.providerApiKeys = normalized;
+    trimProviderApiKeys(user);
+    if (!user.apiKey && user.providerApiKeys[activeId]) {
+      user.apiKey = user.providerApiKeys[activeId].key;
+    }
+    return user.providerApiKeys;
+  }
+
+  function rememberProviderApiKey(user, providerId, apiKey, savedAt = Date.now()) {
+    const id = normalizedProviderCredentialId(providerId);
+    if (typeof apiKey !== 'string' || !apiKey.trim() || apiKey.length > 2_048 || /\s/.test(apiKey)) {
+      throw new Error('Invalid provider API key.');
+    }
+    const keys = normalizeProviderApiKeys(user);
+    const previous = keys[id];
+    keys[id] = previous && previous.key === apiKey
+      ? { key: apiKey, savedAt: previous.savedAt }
+      : { key: apiKey, savedAt: Math.max(0, Number(savedAt) || Date.now()) };
+    trimProviderApiKeys(user);
+    if (providerCredentialId(user) === id) user.apiKey = apiKey;
+    return keys[id] || null;
+  }
+
+  function activateProviderApiKey(user, providerId) {
+    const id = normalizedProviderCredentialId(providerId);
+    const keys = normalizeProviderApiKeys(user);
+    const entry = keys[id];
+    user.apiKey = entry ? entry.key : '';
+    trimProviderApiKeys(user);
+    return user.apiKey;
+  }
+
+  function removeProviderApiKey(user, providerId) {
+    const id = normalizedProviderCredentialId(providerId);
+    const keys = normalizeProviderApiKeys(user);
+    delete keys[id];
+    user.providerApiKeys = keys;
+    if (providerCredentialId(user) === id) user.apiKey = '';
+  }
+
   function currentProviderName(user) {
-    const provider = currentProvider(user);
+    const provider = findProviderById(providerCredentialId(user)) || currentProvider(user);
     return provider ? provider.name : uiText(user, 'Власний endpoint', 'Custom endpoint');
   }
 
@@ -1564,12 +2507,15 @@ const pendingAdminInput = new Map();
     if (!provider) return { ok: false, reason: 'unknown' };
     const nextBase = normalizeApiBase(provider.url);
     if (!nextBase) return { ok: false, reason: 'invalid' };
-    if (normalizeApiBase(user.apiBaseUrl || apiBaseUrl) === nextBase &&
+    const currentBase = normalizeApiBase(user.apiBaseUrl || apiBaseUrl);
+    const currentId = providerCredentialId(user);
+    if (currentId === provider.id && currentBase === nextBase &&
         user.apiProtocol === provider.protocol && user.apiAuthType === provider.authType &&
         user.modelsEndpoint === (provider.modelsEndpoint !== false)) {
       return { ok: true, changed: false, provider };
     }
 
+    normalizeProviderApiKeys(user);
     const previous = {
       apiBaseUrl: user.apiBaseUrl,
       apiBaseUrlExplicit: user.apiBaseUrlExplicit,
@@ -1578,18 +2524,21 @@ const pendingAdminInput = new Map();
       apiAuthType: user.apiAuthType,
       modelsEndpoint: user.modelsEndpoint,
       apiKey: user.apiKey,
+      providerApiKeys: JSON.parse(JSON.stringify(user.providerApiKeys || {})),
       model: user.model,
       modelExplicit: user.modelExplicit,
       chatModels: user.chats.map((chat) => ({ chat, model: chat.model }))
     };
+    if (user.apiKey) rememberProviderApiKey(user, currentId, user.apiKey);
+    user.apiKey = '';
     user.apiBaseUrl = nextBase;
     user.apiBaseUrlExplicit = true;
     user.apiProviderId = provider.id;
     user.apiProtocol = provider.protocol || 'openai';
     user.apiAuthType = provider.authType || 'bearer';
     user.modelsEndpoint = provider.modelsEndpoint !== false;
-    user.apiKey = normalizeApiBase(previous.apiBaseUrl || apiBaseUrl) === nextBase ? previous.apiKey : '';
-    if (normalizeApiBase(previous.apiBaseUrl || apiBaseUrl) !== nextBase) {
+    activateProviderApiKey(user, provider.id);
+    if (currentBase !== nextBase) {
       user.model = provider.defaultModel || '';
       user.modelExplicit = true;
       for (const chat of user.chats) chat.model = user.model;
@@ -1605,13 +2554,14 @@ const pendingAdminInput = new Map();
         apiAuthType: previous.apiAuthType,
         modelsEndpoint: previous.modelsEndpoint,
         apiKey: previous.apiKey,
+        providerApiKeys: previous.providerApiKeys,
         model: previous.model,
         modelExplicit: previous.modelExplicit
       });
       for (const item of previous.chatModels) item.chat.model = item.model;
       throw error;
     }
-    return { ok: true, changed: true, provider };
+    return { ok: true, changed: true, provider, restoredKey: Boolean(user.apiKey) };
   }
 
   function currentTokenLimit(user) {
@@ -1696,7 +2646,7 @@ const pendingAdminInput = new Map();
         PROVIDER_CATALOG.slice(start, start + 10).map((provider) =>
           (current && current.id === provider.id ? '✓ ' : '• ') + provider.name + ' (' + provider.id + ')'
         ).join('\n') + '\n' + t('Сторінка ', 'Page ') + (page + 1) + t(' із ', ' of ') + Math.ceil(PROVIDER_CATALOG.length / 10) +
-        t('. Під час зміни постачальника старий ключ і модель буде вимкнено.', '. Changing the provider disables the previous key and model.');
+        t('. Ключі зберігаються окремо для кожного постачальника: максимум 15; першим видаляється найдавніше збережений ключ.', '. Keys are stored separately per provider: up to 15; the oldest saved key is removed when the limit is exceeded.');
     }
 
     const settings = getEffectiveUserSettings(user.id, user.settings || {});
@@ -2807,11 +3757,14 @@ const pendingAdminInput = new Map();
         return;
       }
       const previousKey = user.apiKey;
+      const previousProviderApiKeys = JSON.parse(JSON.stringify(user.providerApiKeys || {}));
+      rememberProviderApiKey(user, providerCredentialId(user), args);
       user.apiKey = args;
       try {
         store.save();
       } catch (error) {
         user.apiKey = previousKey;
+        user.providerApiKeys = previousProviderApiKeys;
         throw error;
       }
       await sendText(message.chat.id,
@@ -2849,7 +3802,11 @@ const pendingAdminInput = new Map();
       return;
     }
     await sendText(message.chat.id, result.changed
-      ? uiText(user, 'Постачальника змінено: ', 'Provider changed: ') + provider.name + uiText(user, '.\nСтарий ключ скинуто, щоб не надсилати його іншому сервісу.\nТепер виконайте /key [ключ], а потім виберіть модель командою /model.', '.\nThe previous key was cleared so it cannot be sent to another service.\nNow run /key [key], then select a model with /model.')
+      ? uiText(user, 'Постачальника змінено: ', 'Provider changed: ') + provider.name +
+        (result.restoredKey
+          ? uiText(user, '.\nРаніше збережений ключ цього постачальника відновлено.', '.\nThe previously saved key for this provider has been restored.')
+          : uiText(user, '.\nДля цього постачальника ключ ще не збережено. Додайте його командою /key [ключ].', '.\nNo key is saved for this provider yet. Add one with /key [key].')) +
+        uiText(user, '\nКлючі зберігаються окремо (максимум 15 постачальників); найдавніший за використанням видаляється при перевищенні ліміту. Модель можна вибрати командою /model.', '\nKeys are stored separately (up to 15 providers); the oldest saved key is removed when the limit is exceeded. Choose a model with /model.')
       : provider.name + uiText(user, ' уже вибрано. Перевірте або додайте ключ командою /key, а модель — командою /model.', ' is already selected. Check or add a key with /key and choose a model with /model.'));
   }
 
@@ -4624,18 +5581,14 @@ async function handlePromoListCommand(chatId, userId) {
     }
     store.save();
 
-    const indicator = await startGenerationIndicator(message.chat.id);
+    const indicator = await startGenerationIndicator(message.chat.id, user.language);
     let answer;
     try {
-      answer = await requestAssistant(user, chat, {
-        onDelta: isCodeArtifactRequest(text)
-          ? null
-          : (delta, reset) => indicator.update(delta, reset)
-      });
+      answer = await requestAssistant(user, chat);
     } catch (error) {
       const reason = sanitizeProviderError(error && error.message || t('Невідома помилка постачальника.', 'Unknown provider error.'));
       const elapsed = indicator.elapsedSeconds();
-      const elapsedLabel = elapsed < 1 ? t('менше 1 с', 'under 1 sec') : elapsed + t(' с', ' sec');
+      const elapsedLabel = elapsed < 1 ? t('менше 1 с', 'under 1 sec') : formatElapsedDuration(elapsed, user.language);
       const failureText = t('Не вдалося отримати відповідь від ШІ за ', 'Could not get an AI response in ') + elapsedLabel + '\n' + t('Причина: ', 'Reason: ') + reason;
       await finishGenerationFailure(indicator, failureText, userMessage.id, '🔄 ' + t('Повторити запит', 'Retry request'));
       return;
@@ -4701,7 +5654,7 @@ async function handlePromoListCommand(chatId, userId) {
     pendingRegenerationRequests.add(lockKey);
     try {
       await safeAnswerCallback(query.id, t('Перегенерую відповідь…', 'Regenerating response…'));
-      const indicator = await startGenerationIndicator(message.chat.id);
+      const indicator = await startGenerationIndicator(message.chat.id, user.language);
       const promptMessage = targetChat.messages[promptIndex];
       let answer;
       try {
@@ -4709,15 +5662,11 @@ async function handlePromoListCommand(chatId, userId) {
           ...targetChat,
           messages: targetChat.messages.slice(0, promptIndex + 1)
         };
-        answer = await requestAssistant(user, requestChat, {
-          onDelta: isCodeArtifactRequest(promptMessage.content)
-            ? null
-            : (delta, reset) => indicator.update(delta, reset)
-        });
+        answer = await requestAssistant(user, requestChat);
       } catch (error) {
         const reason = sanitizeProviderError(error && error.message || 'Неизвестная ошибка провайдера.');
         const elapsed = indicator.elapsedSeconds();
-        const elapsedLabel = elapsed < 1 ? 'меньше 1 сек.' : elapsed + ' сек.';
+        const elapsedLabel = elapsed < 1 ? t('менше 1 с', 'under 1 sec') : formatElapsedDuration(elapsed, user.language);
         const failureText = t('Не вдалося перегенерувати відповідь за ', 'Could not regenerate the response in ') + elapsedLabel +
           '\n' + t('Причина: ', 'Reason: ') + reason;
         await finishGenerationFailure(indicator, failureText, requestId, '🔄 ' + t('Повторити запит', 'Retry request'));
@@ -5200,6 +6149,7 @@ async function handlePromoListCommand(chatId, userId) {
 
 
   async function flushPendingOutbox(updateId) {
+    if (typeof store.flush === 'function') await store.flush();
     const state = store.getOutboxState(updateId);
     for (const entry of state.pending) {
       if (entry.kind === 'document') {
@@ -5211,10 +6161,46 @@ async function handlePromoListCommand(chatId, userId) {
         }, entry.options || {});
       } else if (entry.kind === 'rich_message') {
         await rawSendTelegramRichMessage(entry.chatId, entry.richMessage, entry.options || {});
+      } else if (entry.kind === 'edit_message' || entry.kind === 'edit_rich_message') {
+        const rich = entry.kind === 'edit_rich_message';
+        try {
+          if (rich) {
+            await editTelegramRichMessage(entry.chatId, entry.messageId, entry.richMessage, entry.replyMarkup);
+          } else {
+            await editTelegramMessage(entry.chatId, entry.messageId, entry.text, entry.replyMarkup);
+          }
+        } catch (error) {
+          const description = String(error && (error.telegramDescription || error.message) || error || '');
+          const notModified = /message is not modified/i.test(description);
+          const editUnavailable = isTelegramHtmlParseError(error) ||
+            /message to edit not found|message can't be edited|message cannot be edited|message_id_invalid/i.test(description);
+          if (!notModified && !editUnavailable) throw error;
+
+          if (editUnavailable) {
+            store.discardOutbox(updateId, entry.index);
+            const fallback = store.appendOutbox(updateId, {
+              chatId: entry.chatId,
+              kind: rich ? 'rich_message' : 'message',
+              text: entry.text,
+              ...(rich ? { richMessage: entry.richMessage } : {}),
+              options: entry.options || {}
+            });
+            if (typeof store.flush === 'function') await store.flush();
+            if (rich) {
+              await rawSendTelegramRichMessage(entry.chatId, entry.richMessage, entry.options || {});
+            } else {
+              await rawSendTelegramMessage(entry.chatId, entry.text, entry.options || {});
+            }
+            store.markOutboxDelivered(updateId, fallback.index);
+            if (typeof store.flush === 'function') await store.flush();
+            continue;
+          }
+        }
       } else {
         await rawSendTelegramMessage(entry.chatId, entry.text, entry.options || {});
       }
       store.markOutboxDelivered(updateId, entry.index);
+      if (typeof store.flush === 'function') await store.flush();
     }
   }
 
@@ -5235,8 +6221,26 @@ async function handlePromoListCommand(chatId, userId) {
     if (workerTimer && typeof workerTimer.unref === 'function') workerTimer.unref();
   }
 
+  function safeTelegramUpdateErrorKind(error) {
+    const code = Number(error && error.telegramErrorCode);
+    if (!Number.isSafeInteger(code) || code < 400 || code > 599) return 'processing_error';
+
+    const description = String(error && (error.telegramDescription || error.message) || '');
+    if (/message thread not found|topic_id_invalid|topic not found/i.test(description)) {
+      return 'private_topic_unavailable';
+    }
+    if (/bot_topic_wrong_home/i.test(description)) return 'private_topic_creation_rejected';
+    if (/parse entities|cannot parse entities|can't parse entities|unsupported (?:start|end) tag/i.test(description)) {
+      return 'telegram_message_format_rejected';
+    }
+    if (/message is too long/i.test(description)) return 'telegram_message_too_long';
+    if (/chat not found/i.test(description)) return 'telegram_chat_not_found';
+    return code === 400 ? 'telegram_bad_request' : 'telegram_api_error';
+  }
+
   async function runQueuedUpdate(job) {
     try {
+      if (typeof store.flush === 'function') await store.flush();
       const outbox = store.getOutboxState(job.updateId);
       if (outbox.exists) {
         await flushPendingOutbox(job.updateId);
@@ -5253,14 +6257,26 @@ async function handlePromoListCommand(chatId, userId) {
         await flushPendingOutbox(job.updateId);
       }
       store.completeUpdate(job.updateId);
+      if (typeof store.flush === 'function') await store.flush();
     } catch (error) {
+      const errorCode = Number(error && (error.telegramErrorCode || error.status)) || null;
+      const errorKind = safeTelegramUpdateErrorKind(error);
+      console.warn('Telegram update processing failed.', {
+        updateId: job.updateId,
+        attempts: job.attempts,
+        errorName: error && error.name ? error.name : 'Error',
+        errorCode,
+        errorKind
+      });
       try {
         const result = store.retryUpdate(job.updateId, error, { maxAttempts: workerMaxAttempts });
+        if (typeof store.flush === 'function') await store.flush();
         if (result.deadLettered) {
           console.error('Telegram update moved to dead-letter storage.', {
             updateId: job.updateId,
             attempts: job.attempts,
-            errorCode: Number(error && (error.telegramErrorCode || error.status)) || null
+            errorCode,
+            errorKind
           });
         }
       } catch (storageError) {
@@ -6394,6 +7410,7 @@ async function handleModelCatalogCallback(query, user, data) {
 
   function getSyncState(userId) {
     const user = store.getUser(userId);
+    normalizeProviderApiKeys(user);
     return {
       apiBaseUrl: (user.apiBaseUrlExplicit || user.apiKey) ? (user.apiBaseUrl || apiBaseUrl) : '',
       apiProviderId: findProviderByUrl(user.apiBaseUrl || apiBaseUrl)?.id || 'custom',
@@ -6408,27 +7425,40 @@ async function handleModelCatalogCallback(query, user, data) {
       activeChatId: user.activeChatId || null,
       chats: user.chats || [],
       pro: getProStatus(userId),
-      initialized: !!(user.syncInitialized || user.apiKey || user.chats.length || Object.keys(user.settings || {}).length || user.modelExplicit || user.apiBaseUrlExplicit)
+      initialized: !!(user.syncInitialized || user.apiKey || Object.keys(user.providerApiKeys || {}).length || user.chats.length || Object.keys(user.settings || {}).length || user.modelExplicit || user.apiBaseUrlExplicit)
     };
   }
 
   function applySyncState(userId, input = {}) {
     const user = store.getUser(userId);
+    normalizeProviderApiKeys(user);
     let providerChanged = false;
     if (typeof input.apiBaseUrl === 'string') {
       const nextBase = normalizeApiBase(input.apiBaseUrl);
       if (!nextBase) throw new Error('Invalid API endpoint.');
       const previousBase = normalizeApiBase(user.apiBaseUrl || apiBaseUrl);
-      if (previousBase !== nextBase) { user.apiKey = ''; providerChanged = true; }
+      const previousProviderId = providerCredentialId(user);
+      const requestedProvider = typeof input.apiProviderId === 'string'
+        ? findProviderById(input.apiProviderId) : null;
+      const providerByUrl = findProviderByUrl(nextBase);
+      const nextProviderId = requestedProvider && normalizeApiBase(requestedProvider.url) === nextBase
+        ? requestedProvider.id : providerByUrl ? providerByUrl.id : 'custom';
+      const nextCredentialId = nextProviderId === 'custom'
+        ? customProviderCredentialId(nextBase) : nextProviderId;
+      providerChanged = previousBase !== nextBase || previousProviderId !== nextCredentialId;
+      if (providerChanged && user.apiKey) {
+        rememberProviderApiKey(user, previousProviderId, user.apiKey);
+      }
+      if (providerChanged) user.apiKey = '';
       user.apiBaseUrl = nextBase;
-      user.apiProviderId = findProviderByUrl(nextBase)?.id || input.apiProviderId || 'custom';
+      user.apiProviderId = nextProviderId;
       user.apiBaseUrlExplicit = true;
+      if (providerChanged) activateProviderApiKey(user, nextCredentialId);
     }
     if (input.apiProtocol === 'openai' || input.apiProtocol === 'anthropic' || input.apiProtocol === 'responses') {
       user.apiProtocol = input.apiProtocol;
     }
     if (['bearer', 'key', 'api-key', 'x-api-key'].includes(input.apiAuthType)) {
-      if (user.apiAuthType !== input.apiAuthType) { user.apiKey = ''; providerChanged = true; }
       user.apiAuthType = input.apiAuthType;
     }
     if (typeof input.modelsEndpoint === 'boolean') user.modelsEndpoint = input.modelsEndpoint;
@@ -6508,7 +7538,7 @@ async function handleModelCatalogCallback(query, user, data) {
     } else if (typeof input.activeChatId === 'string' && user.chats.some((chat) => chat.id === input.activeChatId)) {
       user.activeChatId = input.activeChatId;
     }
-    user.apiProviderId = findProviderByUrl(user.apiBaseUrl || apiBaseUrl)?.id || user.apiProviderId || 'custom';
+    user.apiProviderId = providerCredentialId(user);
     user.syncInitialized = true;
     store.save();
     return getSyncState(userId);
@@ -6516,9 +7546,18 @@ async function handleModelCatalogCallback(query, user, data) {
 
   async function setApiKey(userId, apiKey, endpoint, apiAuthType, apiProtocol, modelsEndpoint) {
     const user = store.getUser(userId);
+    normalizeProviderApiKeys(user);
     const providerBase = normalizeApiBase(endpoint || user.apiBaseUrl || apiBaseUrl);
     if (!providerBase || typeof apiKey !== 'string' || !apiKey.trim() || apiKey.length > 2_048 || /\s/.test(apiKey)) {
       throw new Error('Invalid API key or endpoint.');
+    }
+    const previousProviderId = providerCredentialId(user);
+    const nextProviderId = findProviderByUrl(providerBase)?.id || 'custom';
+    const nextCredentialId = nextProviderId === 'custom'
+      ? customProviderCredentialId(providerBase) : nextProviderId;
+    if (previousProviderId !== nextCredentialId && user.apiKey) {
+      rememberProviderApiKey(user, previousProviderId, user.apiKey);
+      user.apiKey = '';
     }
     const candidate = {
       ...user,
@@ -6527,11 +7566,12 @@ async function handleModelCatalogCallback(query, user, data) {
       modelsEndpoint: typeof modelsEndpoint === 'boolean' ? modelsEndpoint : user.modelsEndpoint
     };
     user.apiBaseUrl = providerBase;
-    user.apiProviderId = findProviderByUrl(providerBase)?.id || 'custom';
+    user.apiProviderId = nextCredentialId;
     user.apiBaseUrlExplicit = true;
     user.apiAuthType = candidate.apiAuthType;
     user.apiProtocol = candidate.apiProtocol;
     user.modelsEndpoint = candidate.modelsEndpoint;
+    rememberProviderApiKey(user, providerCredentialId(user), apiKey);
     user.apiKey = apiKey;
     store.save();
     return true;
@@ -6539,7 +7579,7 @@ async function handleModelCatalogCallback(query, user, data) {
 
   function clearApiKey(userId) {
     const user = store.getUser(userId);
-    user.apiKey = '';
+    removeProviderApiKey(user, providerCredentialId(user));
     store.save();
     return true;
   }
@@ -6564,6 +7604,8 @@ async function handleModelCatalogCallback(query, user, data) {
     withMessageThread,
     ensureTelegramTopic,
     setTelegramTopicsEnabled,
+    initializeStorage: () => store.initialize(),
+    flushStorage: () => store.flush(),
     store,
     apiBaseUrl
   };
@@ -6575,10 +7617,1014 @@ module.exports = {
   DEFAULT_MODEL,
   createBotChat,
   createEncryptedStore,
+  createSupabaseRelationalStorage,
   normalizeApiBase,
+  formatElapsedDuration,
   parseEncryptionKey,
   markdownToTelegramHtml,
   splitTelegramHtml,
   splitTelegramText,
   telegramHtmlToPlainText
 };
+
+'use strict';
+
+function createSupabaseRelationalStorage(options = {}) {
+  const baseUrl = String(options.url || process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+  const serviceKey = String(options.serviceRoleKey || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  const encryptionKey = parseEncryptionKey(options.encryptionKey || process.env.BOT_DATA_ENCRYPTION_KEY);
+  const fetchImpl = options.fetchImpl || global.fetch;
+
+  if (!baseUrl || !serviceKey || !encryptionKey) {
+    throw new Error('Supabase storage requires SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY and BOT_DATA_ENCRYPTION_KEY.');
+  }
+  if (serviceKey.startsWith('sb_publishable_')) {
+    throw new Error('Supabase storage requires a server-side secret key (sb_secret_* or legacy service_role), not a publishable key.');
+  }
+  let parsedUrl;
+  try { parsedUrl = new URL(baseUrl); } catch { throw new Error('SUPABASE_URL is invalid.'); }
+  if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password ||
+      parsedUrl.search || parsedUrl.hash) {
+    throw new Error('SUPABASE_URL must be a clean HTTPS project URL.');
+  }
+  if (typeof fetchImpl !== 'function') throw new Error('A Fetch implementation is required for Supabase storage.');
+
+  const KEY_VERSION = 1;
+  const VALID_ROLES = new Set(['system', 'developer', 'user', 'assistant', 'tool']);
+  const USER_FIELDS = new Set([
+    'id', 'apiKey', 'providerApiKeys', 'apiBaseUrl', 'apiProviderId', 'apiProtocol', 'apiAuthType',
+    'modelsEndpoint', 'model', 'modelExplicit', 'settings', 'activeChatId',
+    'telegramTopics', 'chats', 'pro', 'pendingStarPayments', 'termsAcceptedVersion',
+    'termsAcceptedAt', 'language', 'githubConnector', 'githubOAuthPending',
+    'createdAt', 'lastSeenAt'
+  ]);
+
+  function iso(value, fallback = null) {
+    if (value == null || value === '') return fallback;
+    const date = typeof value === 'number' ? new Date(value) : new Date(value);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : fallback;
+  }
+
+  function epoch(value) {
+    if (value == null || value === '') return 0;
+    if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+    const number = Number(value);
+    if (Number.isFinite(number) && number > 0) return number;
+    const parsed = Date.parse(String(value));
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
+
+  function isUuid(value) {
+    return typeof value === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+  }
+
+  function stableUuid(value) {
+    const bytes = crypto.createHash('sha256').update(String(value)).digest().subarray(0, 16);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    const hex = bytes.toString('hex');
+    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) +
+      '-' + hex.slice(16, 20) + '-' + hex.slice(20);
+  }
+
+  function safeTelegramId(value, optional = false) {
+    const number = Number(value);
+    if (optional && (value == null || value === '')) return null;
+    if (!Number.isSafeInteger(number) || number <= 0) {
+      throw new TypeError('Invalid Telegram user ID in storage snapshot.');
+    }
+    return number;
+  }
+
+  function activeProviderCredentialId(user) {
+    const providerId = String(user && user.apiProviderId || 'custom')
+      .trim().toLowerCase().slice(0, 64) || 'custom';
+    return providerId === 'custom'
+      ? customProviderCredentialId(user && user.apiBaseUrl || options.apiBaseUrl || DEFAULT_API_BASE_URL)
+      : providerId;
+  }
+
+  function bytea(buffer) {
+    return '\\x' + Buffer.from(buffer).toString('hex');
+  }
+
+  function fromBytea(value) {
+    if (Buffer.isBuffer(value)) return value;
+    const text = String(value || '');
+    if (!/^\\x[0-9a-f]*$/i.test(text) || text.length % 2 !== 0) {
+      throw new Error('Supabase returned an invalid encrypted bytea value.');
+    }
+    return Buffer.from(text.slice(2), 'hex');
+  }
+
+  function encryptBuffer(value) {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey, iv);
+    const encrypted = Buffer.concat([cipher.update(Buffer.from(value)), cipher.final()]);
+    return {
+      ciphertext: bytea(encrypted),
+      nonce: bytea(iv),
+      authTag: bytea(cipher.getAuthTag()),
+      keyVersion: KEY_VERSION
+    };
+  }
+
+  function decryptBuffer(row, prefix) {
+    const version = Number(row[prefix + '_key_version'] || row.crypto_key_version);
+    if (version !== KEY_VERSION) throw new Error('Unsupported Supabase storage encryption key version.');
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      encryptionKey,
+      fromBytea(row[prefix + '_nonce'] || row[prefix + '_payload_nonce'] || row[prefix + '_content_nonce'] || row[prefix + '_secret_nonce'] || row[prefix + '_code_verifier_nonce'])
+    );
+    decipher.setAuthTag(fromBytea(row[prefix + '_auth_tag'] || row[prefix + '_payload_auth_tag'] || row[prefix + '_content_auth_tag'] || row[prefix + '_secret_auth_tag'] || row[prefix + '_code_verifier_auth_tag']));
+    return Buffer.concat([
+      decipher.update(fromBytea(row[prefix + '_ciphertext'] || row[prefix + '_payload_ciphertext'] || row[prefix + '_content_ciphertext'] || row[prefix + '_secret_ciphertext'] || row[prefix + '_code_verifier_ciphertext'])),
+      decipher.final()
+    ]);
+  }
+
+  function encryptJson(value) {
+    const sealed = encryptBuffer(Buffer.from(JSON.stringify(value), 'utf8'));
+    return {
+      version: KEY_VERSION,
+      algorithm: 'aes-256-gcm',
+      ciphertext: Buffer.from(sealed.ciphertext.slice(2), 'hex').toString('base64'),
+      nonce: Buffer.from(sealed.nonce.slice(2), 'hex').toString('base64'),
+      authTag: Buffer.from(sealed.authTag.slice(2), 'hex').toString('base64')
+    };
+  }
+
+  function decryptJson(envelope) {
+    if (!envelope || typeof envelope !== 'object' || envelope.version !== KEY_VERSION ||
+        envelope.algorithm !== 'aes-256-gcm') {
+      throw new Error('Encrypted Supabase settings envelope is invalid.');
+    }
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      encryptionKey,
+      Buffer.from(envelope.nonce, 'base64')
+    );
+    decipher.setAuthTag(Buffer.from(envelope.authTag, 'base64'));
+    const plain = Buffer.concat([
+      decipher.update(Buffer.from(envelope.ciphertext, 'base64')),
+      decipher.final()
+    ]).toString('utf8');
+    return JSON.parse(plain);
+  }
+
+  function decryptJsonColumn(row, prefix) {
+    return JSON.parse(decryptBuffer(row, prefix).toString('utf8'));
+  }
+
+  async function rpc(name, body = {}) {
+    const url = baseUrl + '/rest/v1/rpc/' + encodeURIComponent(name);
+    let lastError;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      let response;
+      try {
+        const headers = {
+          apikey: serviceKey,
+          'content-type': 'application/json',
+          accept: 'application/json'
+        };
+        // New Supabase sb_secret_* keys are opaque API keys, not JWTs.
+        // Sending one as Authorization: Bearer makes the gateway reject it
+        // with Invalid JWT. Legacy service_role keys are JWTs and still need
+        // the Bearer header for backwards compatibility.
+        if (!serviceKey.startsWith('sb_secret_')) {
+          headers.authorization = 'Bearer ' + serviceKey;
+        }
+        response = await fetchImpl(url, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+          signal: typeof AbortSignal !== 'undefined' && AbortSignal.timeout
+            ? AbortSignal.timeout(30_000) : undefined
+        });
+      } catch (error) {
+        lastError = error;
+        if (attempt < 2) {
+          await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+          continue;
+        }
+        break;
+      }
+
+      const responseText = await response.text().catch(() => '');
+      if (response.ok) {
+        if (!responseText) return null;
+        try { return JSON.parse(responseText); } catch {
+          throw new Error('Supabase returned an invalid JSON response for ' + name + '.');
+        }
+      }
+
+      const transient = response.status === 408 || response.status === 429 || response.status >= 500;
+      const safeMessage = 'Supabase RPC ' + name + ' failed with HTTP ' + response.status + '.';
+      lastError = new Error(safeMessage);
+      if (!transient || attempt >= 2) throw lastError;
+      await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+    }
+    throw new Error('Supabase RPC ' + name + ' could not be reached: ' +
+      String(lastError && lastError.name || 'NetworkError'));
+  }
+
+  function toUserSnapshot(userId, user) {
+    const id = safeTelegramId(userId);
+    const now = iso(Date.now());
+    const chats = Array.isArray(user.chats) ? user.chats : [];
+    const chatIds = new Map();
+    const normalizedChats = chats.map((chat, index) => {
+      const rawId = String(chat && chat.id || 'chat-' + index);
+      const chatId = isUuid(rawId) ? rawId : stableUuid('chat:' + id + ':' + rawId);
+      chatIds.set(rawId, chatId);
+      return {
+        id: chatId,
+        telegram_user_id: id,
+        title: String(chat && chat.title || 'Чат').slice(0, 100),
+        model: typeof (chat && chat.model) === 'string' && chat.model ? String(chat.model).slice(0, 256) : null,
+        model_explicit: chat && chat.modelExplicit === true,
+        sort_order: index,
+        created_at: iso(chat && chat.createdAt, now),
+        updated_at: iso(chat && chat.updatedAt, now)
+      };
+    });
+
+    const messageRows = [];
+    normalizedChats.forEach((chatRow, chatIndex) => {
+      const chat = chats[chatIndex];
+      const messages = Array.isArray(chat && chat.messages) ? chat.messages : [];
+      messages.forEach((message, index) => {
+        const originalId = String(message && message.id || 'message-' + index);
+        const messageId = isUuid(originalId)
+          ? originalId : stableUuid('message:' + id + ':' + chatRow.id + ':' + originalId);
+        const sealed = encryptBuffer(Buffer.from(JSON.stringify(message || {}), 'utf8'));
+        const role = VALID_ROLES.has(String(message && message.role)) ? String(message.role) : 'assistant';
+        messageRows.push({
+          id: messageId,
+          chat_id: chatRow.id,
+          role,
+          content_ciphertext: sealed.ciphertext,
+          content_nonce: sealed.nonce,
+          content_auth_tag: sealed.authTag,
+          crypto_key_version: sealed.keyVersion,
+          legacy_message_id: originalId.slice(0, 500),
+          model: typeof (message && message.model) === 'string' ? message.model.slice(0, 256) : null,
+          request_id: isUuid(message && message.requestId) ? message.requestId : null,
+          reply_to_message_id: isUuid(message && message.replyToMessageId) ? message.replyToMessageId : null,
+          metadata: {},
+          created_at: iso(message && message.createdAt, chatRow.created_at)
+        });
+      });
+    });
+
+    const topics = user.telegramTopics && typeof user.telegramTopics === 'object'
+      ? user.telegramTopics : {};
+    const topicRows = [];
+    for (const kind of ['welcome', 'settings']) {
+      const threadId = Number(topics[kind]);
+      if (Number.isSafeInteger(threadId) && threadId > 0) {
+        topicRows.push({
+          id: stableUuid('topic:' + id + ':' + kind),
+          topic_kind: kind,
+          internal_chat_id: null,
+          telegram_forum_chat_id: id,
+          message_thread_id: threadId
+        });
+      }
+    }
+    const topicChats = topics.chats && typeof topics.chats === 'object' ? topics.chats : {};
+    for (const [rawChatId, rawThreadId] of Object.entries(topicChats)) {
+      const internalChatId = chatIds.get(String(rawChatId));
+      const threadId = Number(rawThreadId);
+      if (internalChatId && Number.isSafeInteger(threadId) && threadId > 0) {
+        topicRows.push({
+          id: stableUuid('topic:' + id + ':chat:' + internalChatId),
+          topic_kind: 'chat',
+          internal_chat_id: internalChatId,
+          telegram_forum_chat_id: id,
+          message_thread_id: threadId
+        });
+      }
+    }
+
+    const settings = user.settings && typeof user.settings === 'object' && !Array.isArray(user.settings)
+      ? user.settings : {};
+    const settingsWithoutPrompt = { ...settings };
+    delete settingsWithoutPrompt.systemPrompt;
+    const extraUser = {};
+    for (const [key, value] of Object.entries(user)) {
+      if (!USER_FIELDS.has(key)) extraUser[key] = value;
+    }
+    const extraEnvelope = encryptJson({ settings: settingsWithoutPrompt, user: extraUser });
+    const systemPrompt = typeof settings.systemPrompt === 'string' && settings.systemPrompt
+      ? encryptBuffer(Buffer.from(settings.systemPrompt, 'utf8')) : null;
+    const activeChat = typeof user.activeChatId === 'string'
+      ? (chatIds.get(user.activeChatId) || null)
+      : null;
+    const numberSetting = (key, fallback, min, max) => {
+      const value = Number(settings[key]);
+      return Number.isFinite(value) ? Math.max(min, Math.min(max, Math.round(value))) : fallback;
+    };
+    const activeProviderId = activeProviderCredentialId(user);
+    const rawProviderKeys = user.providerApiKeys && typeof user.providerApiKeys === 'object' &&
+      !Array.isArray(user.providerApiKeys) ? user.providerApiKeys : {};
+    const providerKeyEntries = new Map();
+    for (const [rawId, rawEntry] of Object.entries(rawProviderKeys)) {
+      const providerId = String(rawId || '').trim().toLowerCase().slice(0, 64);
+      const apiKey = typeof rawEntry === 'string' ? rawEntry : rawEntry && rawEntry.key;
+      if (!providerId || typeof apiKey !== 'string' || !apiKey.trim() ||
+          apiKey.length > 2_048 || /\s/.test(apiKey)) continue;
+      const savedAt = Math.max(0, Number(rawEntry && rawEntry.savedAt) || Number(rawEntry && rawEntry.lastUsedAt) || 0);
+      const current = providerKeyEntries.get(providerId);
+      if (!current || savedAt >= current.savedAt) providerKeyEntries.set(providerId, { apiKey, savedAt });
+    }
+    if (typeof user.apiKey === 'string' && user.apiKey.trim() &&
+        user.apiKey.length <= 2_048 && !/\s/.test(user.apiKey)) {
+      const active = providerKeyEntries.get(activeProviderId);
+      if (!active || active.apiKey !== user.apiKey) {
+        providerKeyEntries.set(activeProviderId, { apiKey: user.apiKey, savedAt: Date.now() });
+      }
+    }
+    const orderedProviderKeys = [...providerKeyEntries.entries()]
+      .sort((left, right) => left[1].savedAt - right[1].savedAt || left[0].localeCompare(right[0]))
+      .slice(-15);
+    const credentials = orderedProviderKeys.map(([providerId, entry]) => {
+      const sealed = encryptBuffer(Buffer.from(entry.apiKey, 'utf8'));
+      return {
+        telegram_user_id: id,
+        provider_id: providerId,
+        secret_ciphertext: sealed.ciphertext,
+        secret_nonce: sealed.nonce,
+        secret_auth_tag: sealed.authTag,
+        crypto_key_version: sealed.keyVersion,
+        key_hint: entry.apiKey.slice(-4),
+        created_at: iso(entry.savedAt, now)
+      };
+    });
+    const credential = credentials.find((entry) => entry.provider_id === activeProviderId) || null;
+
+    const snapshot = {
+      user: {
+        telegram_user_id: id,
+        language: ['uk', 'en'].includes(user.language) ? user.language : null,
+        terms_accepted_version: typeof user.termsAcceptedVersion === 'string' ? user.termsAcceptedVersion : null,
+        terms_accepted_at: iso(user.termsAcceptedAt),
+        first_seen_at: iso(user.createdAt, now),
+        last_seen_at: iso(user.lastSeenAt)
+      },
+      settings: {
+        telegram_user_id: id,
+        api_provider_id: String(user.apiProviderId || 'custom').slice(0, 64),
+        api_base_url: typeof user.apiBaseUrl === 'string' && user.apiBaseUrl ? user.apiBaseUrl.slice(0, 2_048) : null,
+        api_base_url_explicit: user.apiBaseUrlExplicit === true,
+        api_protocol: ['openai', 'anthropic', 'responses'].includes(user.apiProtocol) ? user.apiProtocol : 'openai',
+        api_auth_type: ['bearer', 'key', 'api-key', 'x-api-key'].includes(user.apiAuthType) ? user.apiAuthType : 'bearer',
+        models_endpoint_enabled: user.modelsEndpoint !== false,
+        default_model: typeof user.model === 'string' && user.model ? user.model.slice(0, 256) : null,
+        model_explicit: user.modelExplicit === true,
+        active_chat_id: activeChat,
+        reasoning_effort: ['auto', 'minimal', 'low', 'medium', 'high', 'xhigh'].includes(settings.reasoning) ? settings.reasoning : 'auto',
+        max_response_tokens: numberSetting('maxTokens', 1200, 1, 32_000),
+        request_timeout_seconds: numberSetting('requestTimeoutSeconds', 120, 10, 7200),
+        internet_search_enabled: settings.internetSearch === true,
+        sandbox_enabled: settings.sandbox === true,
+        sandbox_internet_enabled: settings.sandboxInternet === true,
+        multi_agent_enabled: settings.multiAgent === true,
+        agent_count: numberSetting('agentCount', 1, 1, 20),
+        sandbox_timeout_seconds: numberSetting('sandboxTimeout', 60, 1, 7200),
+        system_prompt_ciphertext: systemPrompt && systemPrompt.ciphertext,
+        system_prompt_nonce: systemPrompt && systemPrompt.nonce,
+        system_prompt_auth_tag: systemPrompt && systemPrompt.authTag,
+        system_prompt_key_version: systemPrompt && systemPrompt.keyVersion,
+        extra_settings: extraEnvelope
+      },
+      credential,
+      credentials,
+      chats: normalizedChats,
+      messages: messageRows,
+      telegram_topics: topicRows,
+      pro_status: {
+        expires_at: iso(user.pro && user.pro.expiresAt, new Date(0).toISOString()),
+        trial_started_at: iso(user.pro && user.pro.trialStartedAt),
+        trial_expires_at: iso(user.pro && user.pro.trialExpiresAt)
+      },
+      payments: [],
+      promo_redemptions: [],
+      integration: null,
+      oauth_session: null
+    };
+
+    const pro = user.pro && typeof user.pro === 'object' ? user.pro : {};
+    const pending = Array.isArray(user.pendingStarPayments) ? user.pendingStarPayments : [];
+    for (const item of pending) {
+      if (!item || !item.payload || !Number(item.amount) || !Number(item.days)) continue;
+      snapshot.payments.push({
+        telegram_user_id: id,
+        invoice_payload: String(item.payload).slice(0, 128),
+        amount_stars: Math.round(Number(item.amount)),
+        currency: item.currency === 'XTR' ? 'XTR' : 'XTR',
+        duration_days: Math.max(1, Math.min(365, Math.round(Number(item.days)))),
+        status: 'pending',
+        invoice_expires_at: iso(item.expiresAt),
+        metadata: { record: item }
+      });
+    }
+    for (const item of (Array.isArray(pro.payments) ? pro.payments : [])) {
+      if (!item || !item.telegramPaymentChargeId) continue;
+      const chargeId = String(item.telegramPaymentChargeId).slice(0, 256);
+      const status = item.refundedAt ? 'refunded' : item.refundPendingAt ? 'refund_pending' : 'paid';
+      snapshot.payments.push({
+        telegram_user_id: id,
+        invoice_payload: String(item.invoicePayload || ('paid:' + crypto.createHash('sha256').update(chargeId).digest('hex').slice(0, 32))).slice(0, 128),
+        amount_stars: Math.max(1, Math.min(100_000, Math.round(Number(item.amount) || 1))),
+        currency: 'XTR',
+        duration_days: Math.max(1, Math.min(365, Math.round(Number(item.days) || 1))),
+        status,
+        telegram_payment_charge_id: chargeId,
+        paid_at: iso(item.paidAt),
+        access_expires_at: iso(item.expiresAt),
+        refund_pending_at: iso(item.refundPendingAt),
+        refunded_at: iso(item.refundedAt),
+        access_revoked_at: iso(item.accessRevokedAt),
+        refund_status: typeof item.refundStatus === 'string' ? item.refundStatus.slice(0, 24) : null,
+        metadata: { record: item }
+      });
+    }
+    for (const item of (Array.isArray(pro.promoRedemptions) ? pro.promoRedemptions : [])) {
+      if (!item || !item.code) continue;
+      snapshot.promo_redemptions.push({
+        id: stableUuid('promo-redemption:' + id + ':' + String(item.code) + ':' + String(item.redeemedAt || '')),
+        code: String(item.code).trim().toUpperCase().slice(0, 32),
+        duration_days: Math.max(1, Math.min(365, Math.round(Number(item.days) || 1))),
+        redeemed_at: iso(item.redeemedAt, now)
+      });
+    }
+
+    const github = user.githubConnector && typeof user.githubConnector === 'object'
+      ? user.githubConnector : null;
+    if (github) {
+      const sealed = encryptBuffer(Buffer.from(JSON.stringify(github), 'utf8'));
+      const selectedRepo = github.selectedRepository && typeof github.selectedRepository === 'object'
+        ? github.selectedRepository : {};
+      snapshot.integration = {
+        id: stableUuid('integration:' + id + ':github'),
+        external_account_id: github.id == null ? null : String(github.id).slice(0, 120),
+        external_login: typeof github.login === 'string' ? github.login.slice(0, 120) : null,
+        enabled_for_ai: github.enabled === true,
+        installation_id: Number.isSafeInteger(Number(github.installationId)) ? Number(github.installationId) : null,
+        pending_installation_id: Number.isSafeInteger(Number(github.pendingInstallationId)) ? Number(github.pendingInstallationId) : null,
+        selected_repository_id: Number.isSafeInteger(Number(selectedRepo.id || github.selectedRepositoryId))
+          ? Number(selectedRepo.id || github.selectedRepositoryId) : null,
+        selected_repository_full_name: typeof selectedRepo.fullName === 'string'
+          ? selectedRepo.fullName.slice(0, 255)
+          : typeof github.selectedRepositoryFullName === 'string' ? github.selectedRepositoryFullName.slice(0, 255) : null,
+        selected_repository_private: typeof selectedRepo.private === 'boolean'
+          ? selectedRepo.private : typeof github.selectedRepositoryPrivate === 'boolean'
+            ? github.selectedRepositoryPrivate : null,
+        credentials_ciphertext: sealed.ciphertext,
+        credentials_nonce: sealed.nonce,
+        credentials_auth_tag: sealed.authTag,
+        credentials_key_version: sealed.keyVersion,
+        token_expires_at: iso(github.accessTokenExpiresAt),
+        refresh_token_expires_at: iso(github.refreshTokenExpiresAt),
+        metadata: {}
+      };
+    }
+
+    const oauth = user.githubOAuthPending && typeof user.githubOAuthPending === 'object'
+      ? user.githubOAuthPending : null;
+    if (oauth && typeof oauth.codeVerifier === 'string' && oauth.codeVerifier) {
+      const sealed = encryptBuffer(Buffer.from(oauth.codeVerifier, 'utf8'));
+      snapshot.oauth_session = {
+        id: stableUuid('oauth:' + id + ':github:' + String(oauth.nonceHash || '')),
+        nonce_hash: String(oauth.nonceHash || '').slice(0, 128),
+        code_verifier_ciphertext: sealed.ciphertext,
+        code_verifier_nonce: sealed.nonce,
+        code_verifier_auth_tag: sealed.authTag,
+        crypto_key_version: sealed.keyVersion,
+        expires_at: iso(oauth.expiresAt, now)
+      };
+    }
+    return snapshot;
+  }
+
+  function toQueueSnapshot(state) {
+    const updates = [];
+    const outbox = [];
+    const seen = new Set();
+    const now = iso(Date.now());
+
+    for (const item of (Array.isArray(state.queue) ? state.queue : [])) {
+      const updateId = Number(item.updateId);
+      if (!Number.isSafeInteger(updateId) || updateId < 0) continue;
+      seen.add(updateId);
+      const sealed = encryptBuffer(Buffer.from(JSON.stringify(item.update || {}), 'utf8'));
+      const userId = extractUpdateUserId(item.update);
+      updates.push({
+        telegram_update_id: updateId,
+        telegram_user_id: userId,
+        processing_key: String(item.userKey || 'update:' + updateId).slice(0, 96),
+        payload_ciphertext: sealed.ciphertext,
+        payload_nonce: sealed.nonce,
+        payload_auth_tag: sealed.authTag,
+        crypto_key_version: sealed.keyVersion,
+        status: item.status === 'processing' ? 'processing' : 'queued',
+        attempts: Math.max(0, Number(item.attempts) || 0),
+        next_attempt_at: iso(item.nextAttemptAt, now),
+        locked_at: item.status === 'processing' ? iso(item.startedAt, now) : null,
+        locked_by: item.status === 'processing' ? String(options.workerId || 'tg-nexus').slice(0, 120) : null,
+        last_error_code: Number.isFinite(Number(item.errorCode ?? item.lastErrorCode)) ? Number(item.errorCode ?? item.lastErrorCode) : null,
+        last_error_name: item.lastErrorName ? String(item.lastErrorName).slice(0, 96) : null,
+        last_error_at: iso(item.lastFailedAt),
+        created_at: iso(item.createdAt, now),
+        completed_at: null,
+        dead_lettered_at: null
+      });
+      (Array.isArray(item.outbox) ? item.outbox : []).forEach((entry, index) => {
+        const payload = { ...entry };
+        delete payload.status;
+        delete payload.createdAt;
+        delete payload.deliveredAt;
+        delete payload.discardedAt;
+        const sealedOutbox = encryptBuffer(Buffer.from(JSON.stringify(payload), 'utf8'));
+        outbox.push({
+          telegram_update_id: updateId,
+          sequence_no: index,
+          message_kind: ['document', 'rich_message'].includes(entry.kind) ? entry.kind : 'message',
+          payload_ciphertext: sealedOutbox.ciphertext,
+          payload_nonce: sealedOutbox.nonce,
+          payload_auth_tag: sealedOutbox.authTag,
+          crypto_key_version: sealedOutbox.keyVersion,
+          status: ['delivered', 'discarded'].includes(entry.status) ? entry.status : 'pending',
+          created_at: iso(entry.createdAt, now),
+          delivered_at: iso(entry.deliveredAt),
+          discarded_at: iso(entry.discardedAt),
+          last_error: null
+        });
+      });
+    }
+
+    for (const rawId of (Array.isArray(state.processedUpdateIds) ? state.processedUpdateIds : [])) {
+      const updateId = Number(rawId);
+      if (!Number.isSafeInteger(updateId) || updateId < 0 || seen.has(updateId)) continue;
+      seen.add(updateId);
+      const sealed = encryptBuffer(Buffer.from(JSON.stringify({ update_id: updateId }), 'utf8'));
+      updates.push({
+        telegram_update_id: updateId, telegram_user_id: null,
+        processing_key: 'completed:' + updateId,
+        payload_ciphertext: sealed.ciphertext, payload_nonce: sealed.nonce,
+        payload_auth_tag: sealed.authTag, crypto_key_version: sealed.keyVersion,
+        status: 'completed', attempts: 0, next_attempt_at: now,
+        locked_at: null, locked_by: null, last_error_code: null,
+        last_error_name: null, last_error_at: null, created_at: now,
+        completed_at: now, dead_lettered_at: null
+      });
+    }
+
+    for (const item of (Array.isArray(state.deadLetterUpdates) ? state.deadLetterUpdates : [])) {
+      const updateId = Number(item && item.updateId);
+      if (!Number.isSafeInteger(updateId) || updateId < 0 || seen.has(updateId)) continue;
+      seen.add(updateId);
+      const sealed = encryptBuffer(Buffer.from(JSON.stringify(item), 'utf8'));
+      updates.push({
+        telegram_update_id: updateId, telegram_user_id: null,
+        processing_key: String(item.userKey || 'dead-letter:' + updateId).slice(0, 96),
+        payload_ciphertext: sealed.ciphertext, payload_nonce: sealed.nonce,
+        payload_auth_tag: sealed.authTag, crypto_key_version: sealed.keyVersion,
+        status: 'dead_letter', attempts: Math.max(0, Number(item.attempts) || 0),
+        next_attempt_at: iso(item.failedAt, now), locked_at: null, locked_by: null,
+        last_error_code: Number.isFinite(Number(item.errorCode)) ? Number(item.errorCode) : null,
+        last_error_name: (item.errorName || item.lastErrorName) ? String(item.errorName || item.lastErrorName).slice(0, 96) : null,
+        last_error_at: iso(item.failedAt), created_at: iso(item.failedAt, now),
+        completed_at: null, dead_lettered_at: iso(item.failedAt, now)
+      });
+    }
+    return { updates, outbox };
+  }
+
+  function extractUpdateUserId(update) {
+    const callback = update && update.callback_query;
+    const message = update && (update.message || update.edited_message ||
+      update.channel_post || (callback && callback.message));
+    const id = callback && callback.from && callback.from.id ||
+      message && message.from && message.from.id;
+    const number = Number(id);
+    return Number.isSafeInteger(number) && number > 0 ? number : null;
+  }
+
+  function toGlobalSnapshot(state) {
+    const promoCodes = Object.entries(state.promocodes || {}).map(([code, item]) => ({
+      code,
+      duration_days: Math.max(1, Math.min(365, Math.round(Number(item.days) || 1))),
+      max_uses: Math.max(0, Math.min(100000, Math.round(Number(item.maxUses) || 0))),
+      enabled: item.enabled === true,
+      expires_at: iso(item.expiresAt),
+      created_by_telegram_user_id: Number.isSafeInteger(Number(item.createdBy)) && Number(item.createdBy) > 0
+        ? Number(item.createdBy) : null,
+      created_at: iso(item.createdAt, iso(Date.now())),
+      disabled_at: iso(item.disabledAt),
+      metadata: {}
+    }));
+    const redemptions = [];
+    for (const [code, item] of Object.entries(state.promocodes || {})) {
+      for (const redemption of (Array.isArray(item.redemptions) ? item.redemptions : [])) {
+        const userId = Number(redemption && redemption.userId);
+        if (!Number.isSafeInteger(userId) || userId <= 0) continue;
+        redemptions.push({
+          id: stableUuid('promo-redemption:' + code + ':' + userId),
+          code,
+          telegram_user_id: userId,
+          duration_days: Math.max(1, Math.min(365, Math.round(Number(item.days) || 1))),
+          redeemed_at: iso(redemption.redeemedAt, iso(Date.now()))
+        });
+      }
+    }
+    const adminLogs = (Array.isArray(state.adminLogs) ? state.adminLogs : []).map((item) => {
+      const at = Math.max(0, Math.trunc(Number(item.at) || Date.now()));
+      const descriptor = [at, item.actorId, item.action, item.targetId, item.summary].join('|');
+      const suffix = BigInt('0x' + crypto.createHash('sha256').update(descriptor).digest('hex').slice(0, 12)) % 100000n;
+      return {
+        id: String(BigInt(at) * 100000n + suffix),
+        actor_telegram_user_id: Number.isSafeInteger(Number(item.actorId)) && Number(item.actorId) > 0
+          ? Number(item.actorId) : null,
+        action: String(item.action || 'unknown').slice(0, 48),
+        target_telegram_user_id: Number.isSafeInteger(Number(item.targetId)) && Number(item.targetId) > 0
+          ? Number(item.targetId) : null,
+        summary: String(item.summary || '').replace(/[\r\n\t]+/g, ' ').slice(0, 180),
+        created_at: iso(at),
+        metadata: {}
+      };
+    });
+    return { promo_codes: promoCodes, promo_redemptions: redemptions, admin_logs: adminLogs };
+  }
+
+  async function fetchSnapshot() {
+    const snapshot = await rpc('tn_export_storage_snapshot');
+    return snapshot || {};
+  }
+
+  async function loadState() {
+    return fromSnapshot(await fetchSnapshot());
+  }
+
+  async function syncUser(userId, user) {
+    const id = safeTelegramId(userId);
+    await rpc('tn_sync_user_snapshot_v2', { p_user_id: id, p_snapshot: toUserSnapshot(id, user) });
+  }
+
+  async function syncQueue(state) {
+    await rpc('tn_sync_queue_snapshot', { p_snapshot: toQueueSnapshot(state) });
+  }
+
+  async function syncGlobal(state) {
+    await rpc('tn_sync_global_snapshot', { p_snapshot: toGlobalSnapshot(state) });
+  }
+
+  function fromSnapshot(snapshot) {
+    const rows = (key) => Array.isArray(snapshot[key]) ? snapshot[key] : [];
+    const users = {};
+    const settingsByUser = new Map(rows('user_settings').map((row) => [String(row.telegram_user_id), row]));
+    const credentialsByUser = new Map();
+    for (const row of rows('provider_credentials')) {
+      const userId = String(row.telegram_user_id);
+      if (!credentialsByUser.has(userId)) credentialsByUser.set(userId, []);
+      credentialsByUser.get(userId).push(row);
+    }
+    const proByUser = new Map(rows('user_pro_status').map((row) => [String(row.telegram_user_id), row]));
+    const integrationsByUser = new Map(rows('integrations').map((row) => [String(row.telegram_user_id), row]));
+    const oauthByUser = new Map(rows('integration_oauth_sessions').map((row) => [String(row.telegram_user_id), row]));
+    const chatsByUser = new Map();
+    const messagesByChat = new Map();
+    const topicsByUser = new Map();
+    const paymentsByUser = new Map();
+    const redemptionsByUser = new Map();
+
+    for (const row of rows('messages')) {
+      try {
+        const message = decryptJsonColumn(row, 'content');
+        message.id = row.legacy_message_id || message.id || row.id;
+        message.role = row.role;
+        message.createdAt = epoch(row.created_at);
+        if (!messagesByChat.has(row.chat_id)) messagesByChat.set(row.chat_id, []);
+        messagesByChat.get(row.chat_id).push(message);
+      } catch (error) {
+        throw new Error('Could not decrypt a saved TG Nexus message. Check BOT_DATA_ENCRYPTION_KEY.');
+      }
+    }
+
+    for (const row of rows('chats')) {
+      if (!chatsByUser.has(String(row.telegram_user_id))) chatsByUser.set(String(row.telegram_user_id), []);
+      const chat = {
+        id: row.id,
+        title: row.title,
+        model: row.model || '',
+        createdAt: epoch(row.created_at),
+        updatedAt: epoch(row.updated_at),
+        _sortOrder: Number(row.sort_order) || 0,
+        messages: (messagesByChat.get(row.id) || []).sort((a, b) => a.createdAt - b.createdAt)
+      };
+      chatsByUser.get(String(row.telegram_user_id)).push(chat);
+    }
+
+    for (const row of rows('telegram_topics')) {
+      const id = String(row.telegram_user_id);
+      if (!topicsByUser.has(id)) topicsByUser.set(id, { welcome: null, settings: null, chats: {} });
+      const topics = topicsByUser.get(id);
+      if (row.topic_kind === 'chat' && row.internal_chat_id) {
+        topics.chats[String(row.internal_chat_id)] = Number(row.message_thread_id);
+      } else if (row.topic_kind === 'welcome' || row.topic_kind === 'settings') {
+        topics[row.topic_kind] = Number(row.message_thread_id);
+      }
+    }
+
+    for (const row of rows('payments')) {
+      const id = String(row.telegram_user_id);
+      if (!paymentsByUser.has(id)) paymentsByUser.set(id, []);
+      paymentsByUser.get(id).push(row);
+    }
+    for (const row of rows('promo_redemptions')) {
+      const id = String(row.telegram_user_id);
+      if (!redemptionsByUser.has(id)) redemptionsByUser.set(id, []);
+      redemptionsByUser.get(id).push(row);
+    }
+
+    for (const entries of paymentsByUser.values()) {
+      entries.sort((left, right) =>
+        epoch(left.paid_at || left.created_at) - epoch(right.paid_at || right.created_at));
+    }
+    for (const entries of redemptionsByUser.values()) {
+      entries.sort((left, right) => epoch(left.redeemed_at) - epoch(right.redeemed_at));
+    }
+
+    for (const row of rows('users')) {
+      const id = String(row.telegram_user_id);
+      const settingRow = settingsByUser.get(id);
+      let extras = { settings: {}, user: {} };
+      if (settingRow && settingRow.extra_settings && settingRow.extra_settings.version === KEY_VERSION) {
+        extras = decryptJson(settingRow.extra_settings);
+      }
+      const user = extras.user && typeof extras.user === 'object' ? { ...extras.user } : {};
+      user.id = id;
+      user.createdAt = epoch(row.first_seen_at);
+      user.lastSeenAt = epoch(row.last_seen_at) || undefined;
+      user.language = row.language || undefined;
+      user.termsAcceptedVersion = row.terms_accepted_version || undefined;
+      user.termsAcceptedAt = row.terms_accepted_at || undefined;
+      user.apiBaseUrl = settingRow && settingRow.api_base_url || options.apiBaseUrl || DEFAULT_API_BASE_URL;
+      user.apiBaseUrlExplicit = Boolean(settingRow && settingRow.api_base_url_explicit);
+      user.apiProviderId = settingRow && settingRow.api_provider_id || 'custom';
+      user.apiProtocol = settingRow && settingRow.api_protocol || 'openai';
+      user.apiAuthType = settingRow && settingRow.api_auth_type || 'bearer';
+      user.modelsEndpoint = !settingRow || settingRow.models_endpoint_enabled !== false;
+      user.model = settingRow
+        ? (settingRow.default_model || (settingRow.model_explicit ? '' : options.defaultModel || DEFAULT_MODEL))
+        : options.defaultModel || DEFAULT_MODEL;
+      user.modelExplicit = Boolean(settingRow && settingRow.model_explicit);
+      user.activeChatId = settingRow && settingRow.active_chat_id || null;
+      user.settings = extras.settings && typeof extras.settings === 'object' ? { ...extras.settings } : {};
+      user.chats = (chatsByUser.get(id) || []).sort((a, b) => a._sortOrder - b._sortOrder);
+      user.chats.forEach((chat) => { delete chat._sortOrder; });
+      user.telegramTopics = topicsByUser.get(id) || { welcome: null, settings: null, chats: {} };
+
+      if (settingRow && settingRow.system_prompt_ciphertext) {
+        try {
+          const plain = decryptBuffer({
+            system_prompt_key_version: settingRow.system_prompt_key_version,
+            system_prompt_nonce: settingRow.system_prompt_nonce,
+            system_prompt_auth_tag: settingRow.system_prompt_auth_tag,
+            system_prompt_ciphertext: settingRow.system_prompt_ciphertext
+          }, 'system_prompt').toString('utf8');
+          user.settings.systemPrompt = plain;
+        } catch {
+          throw new Error('Could not decrypt a saved system prompt. Check BOT_DATA_ENCRYPTION_KEY.');
+        }
+      }
+
+      user.providerApiKeys = {};
+      const credentials = (credentialsByUser.get(id) || [])
+        .slice()
+        .sort((left, right) =>
+          epoch(left.created_at || left.updated_at) - epoch(right.created_at || right.updated_at));
+      for (const credential of credentials) {
+        try {
+          const providerId = String(credential.provider_id || 'custom').trim().toLowerCase().slice(0, 64);
+          if (!providerId) continue;
+          user.providerApiKeys[providerId] = {
+            key: decryptBuffer({
+              secret_key_version: credential.crypto_key_version,
+              secret_nonce: credential.secret_nonce,
+              secret_auth_tag: credential.secret_auth_tag,
+              secret_ciphertext: credential.secret_ciphertext
+            }, 'secret').toString('utf8'),
+            savedAt: epoch(credential.created_at || credential.updated_at)
+          };
+        } catch {
+          throw new Error('Could not decrypt a saved provider key. Check BOT_DATA_ENCRYPTION_KEY.');
+        }
+      }
+      const providerEntries = Object.entries(user.providerApiKeys);
+      if (providerEntries.length > 15) {
+        for (const [providerId] of providerEntries.slice(0, providerEntries.length - 15)) {
+          delete user.providerApiKeys[providerId];
+        }
+      }
+      const activeCredentialId = activeProviderCredentialId(user);
+      let activeCredential = user.providerApiKeys[activeCredentialId];
+      // Migrate the legacy generic "custom" credential to the endpoint-scoped
+      // identity only when no endpoint-specific credential exists.
+      if (!activeCredential && activeCredentialId.startsWith('custom-') &&
+          user.providerApiKeys.custom) {
+        activeCredential = user.providerApiKeys.custom;
+        user.providerApiKeys[activeCredentialId] = activeCredential;
+        delete user.providerApiKeys.custom;
+      }
+      user.apiKey = activeCredential ? activeCredential.key : '';
+
+      const proRow = proByUser.get(id);
+      const payments = paymentsByUser.get(id) || [];
+      const paid = [];
+      const pending = [];
+      for (const payment of payments) {
+        const record = payment.metadata && payment.metadata.record;
+        if (payment.status === 'pending') {
+          pending.push(record || {
+            payload: payment.invoice_payload,
+            days: payment.duration_days,
+            amount: payment.amount_stars,
+            currency: payment.currency,
+            expiresAt: epoch(payment.invoice_expires_at)
+          });
+        } else if (payment.telegram_payment_charge_id) {
+          paid.push(record || {
+            telegramPaymentChargeId: payment.telegram_payment_charge_id,
+            amount: payment.amount_stars,
+            currency: payment.currency,
+            days: payment.duration_days,
+            paidAt: epoch(payment.paid_at),
+            expiresAt: epoch(payment.access_expires_at),
+            refundPendingAt: epoch(payment.refund_pending_at) || undefined,
+            refundedAt: epoch(payment.refunded_at) || undefined,
+            accessRevokedAt: epoch(payment.access_revoked_at) || undefined,
+            refundStatus: payment.refund_status || undefined
+          });
+        }
+      }
+      const promoRecords = (redemptionsByUser.get(id) || []).map((row) => ({
+        code: row.code,
+        days: row.duration_days,
+        redeemedAt: epoch(row.redeemed_at)
+      }));
+      user.pro = {
+        expiresAt: epoch(proRow && proRow.expires_at),
+        trialStartedAt: epoch(proRow && proRow.trial_started_at) || undefined,
+        trialExpiresAt: epoch(proRow && proRow.trial_expires_at) || undefined,
+        payments: paid,
+        promoRedemptions: promoRecords
+      };
+      user.pendingStarPayments = pending;
+
+      const integration = integrationsByUser.get(id);
+      if (integration && integration.provider_id === 'github' && integration.credentials_ciphertext) {
+        try {
+          user.githubConnector = decryptJsonColumn(integration, 'credentials');
+        } catch {
+          throw new Error('Could not decrypt GitHub credentials. Check BOT_DATA_ENCRYPTION_KEY.');
+        }
+      }
+      const oauth = oauthByUser.get(id);
+      if (oauth && oauth.provider_id === 'github') {
+        try {
+          user.githubOAuthPending = {
+            nonceHash: oauth.nonce_hash,
+            codeVerifier: decryptBuffer({
+              code_verifier_key_version: oauth.crypto_key_version,
+              code_verifier_nonce: oauth.code_verifier_nonce,
+              code_verifier_auth_tag: oauth.code_verifier_auth_tag,
+              code_verifier_ciphertext: oauth.code_verifier_ciphertext
+            }, 'code_verifier').toString('utf8'),
+            expiresAt: epoch(oauth.expires_at)
+          };
+        } catch {
+          throw new Error('Could not decrypt a GitHub OAuth session. Check BOT_DATA_ENCRYPTION_KEY.');
+        }
+      }
+      users[id] = user;
+    }
+
+    const outboxByUpdate = new Map();
+    for (const row of rows('telegram_outbox')) {
+      try {
+        const payload = decryptJsonColumn(row, 'payload');
+        payload.status = row.status;
+        payload.createdAt = epoch(row.created_at);
+        if (row.delivered_at) payload.deliveredAt = epoch(row.delivered_at);
+        if (row.discarded_at) payload.discardedAt = epoch(row.discarded_at);
+        if (!outboxByUpdate.has(Number(row.telegram_update_id))) outboxByUpdate.set(Number(row.telegram_update_id), []);
+        outboxByUpdate.get(Number(row.telegram_update_id)).push({ ...payload, index: Number(row.sequence_no) });
+      } catch {
+        throw new Error('Could not decrypt a pending Telegram delivery. Check BOT_DATA_ENCRYPTION_KEY.');
+      }
+    }
+
+    const queue = [];
+    const processedUpdateIds = [];
+    const deadLetterUpdates = [];
+    for (const row of rows('telegram_updates')) {
+      const updateId = Number(row.telegram_update_id);
+      if (row.status === 'completed') {
+        processedUpdateIds.push(updateId);
+        continue;
+      }
+      if (row.status === 'dead_letter') {
+        try {
+          deadLetterUpdates.push(decryptJsonColumn(row, 'payload'));
+        } catch {
+          throw new Error('Could not decrypt a failed Telegram update. Check BOT_DATA_ENCRYPTION_KEY.');
+        }
+        continue;
+      }
+      if (row.status !== 'queued' && row.status !== 'processing') continue;
+      try {
+        const update = decryptJsonColumn(row, 'payload');
+        queue.push({
+          updateId,
+          userKey: row.processing_key,
+          update,
+          status: row.status,
+          attempts: Number(row.attempts) || 0,
+          lastErrorCode: row.last_error_code == null ? undefined : Number(row.last_error_code),
+          lastErrorName: row.last_error_name || undefined,
+          lastFailedAt: epoch(row.last_error_at) || undefined,
+          nextAttemptAt: epoch(row.next_attempt_at),
+          createdAt: epoch(row.created_at),
+          startedAt: epoch(row.locked_at) || undefined,
+          outbox: (outboxByUpdate.get(updateId) || []).sort((a, b) => a.index - b.index)
+            .map(({ index, ...entry }) => entry)
+        });
+      } catch {
+        throw new Error('Could not decrypt a queued Telegram update. Check BOT_DATA_ENCRYPTION_KEY.');
+      }
+    }
+
+    queue.sort((left, right) =>
+      left.createdAt - right.createdAt || left.updateId - right.updateId);
+    deadLetterUpdates.sort((left, right) =>
+      epoch(left.failedAt) - epoch(right.failedAt));
+
+    const promocodes = {};
+    for (const row of rows('promo_codes')) {
+      promocodes[row.code] = {
+        days: Number(row.duration_days),
+        maxUses: Number(row.max_uses),
+        enabled: row.enabled === true,
+        expiresAt: epoch(row.expires_at) || undefined,
+        createdAt: epoch(row.created_at),
+        createdBy: row.created_by_telegram_user_id == null ? '' : String(row.created_by_telegram_user_id),
+        disabledAt: epoch(row.disabled_at) || undefined,
+        redemptions: []
+      };
+    }
+    for (const row of rows('promo_redemptions')) {
+      if (!promocodes[row.code]) continue;
+      promocodes[row.code].redemptions.push({
+        userId: String(row.telegram_user_id),
+        redeemedAt: epoch(row.redeemed_at)
+      });
+    }
+    const adminLogs = rows('admin_logs').map((row) => ({
+      at: epoch(row.created_at),
+      actorId: row.actor_telegram_user_id == null ? '' : String(row.actor_telegram_user_id),
+      action: row.action,
+      targetId: row.target_telegram_user_id == null ? '' : String(row.target_telegram_user_id),
+      summary: row.summary || ''
+    })).sort((a, b) => a.at - b.at).slice(-300);
+
+    return {
+      version: 1,
+      users,
+      queue,
+      processedUpdateIds: processedUpdateIds.sort((a, b) => a - b).slice(-MAX_PROCESSED_UPDATE_IDS),
+      deadLetterUpdates: deadLetterUpdates.slice(-MAX_DEAD_LETTERS),
+      promocodes,
+      adminLogs
+    };
+  }
+
+  function hasData(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return false;
+    return ['users', 'chats', 'messages', 'telegram_updates', 'promo_codes', 'admin_logs']
+      .some((key) => Array.isArray(snapshot[key]) && snapshot[key].length > 0);
+  }
+
+  return {
+    loadState,
+    fetchSnapshot,
+    syncUser,
+    syncQueue,
+    syncGlobal,
+    hasData,
+    fromSnapshot
+  };
+}

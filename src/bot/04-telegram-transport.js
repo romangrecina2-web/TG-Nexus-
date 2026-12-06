@@ -390,8 +390,12 @@ function createBotChat(options = {}) {
     return lastSent;
   }
 
-  async function startGenerationIndicator(chatId) {
-    const startedAt = Date.now();
+  async function startGenerationIndicator(chatId, language = 'ru') {
+    const english = String(language || '').toLowerCase() === 'en';
+    const generatingLabel = english ? 'Generating response...' : 'Генерируем ответ...';
+    const continuationLabel = english ? '\n\n…Still generating…' : '\n\n…Продолжаю генерацию…';
+    const initialStatusText = generatingLabel + ' (' + formatElapsedDuration(0, language) + ')';
+    const startedAt = process.hrtime.bigint();
     const context = updateContext.getStore();
     const previous = context && Number.isSafeInteger(context.updateId) &&
       typeof store.getGenerationIndicator === 'function'
@@ -401,7 +405,7 @@ function createBotChat(options = {}) {
 
     if (previous && String(previous.chatId) === String(chatId)) {
       try {
-        await editTelegramMessage(chatId, previous.messageId, 'Генерируем ответ... (0 сек.)');
+        await editTelegramMessage(chatId, previous.messageId, initialStatusText);
         messageId = previous.messageId;
       } catch (error) {
         if (isTelegramMessageNotModified(error)) messageId = previous.messageId;
@@ -409,7 +413,7 @@ function createBotChat(options = {}) {
     }
 
     if (!messageId) {
-      const sent = await sendTelegramMessage(chatId, 'Генерируем ответ... (0 сек.)', { _transient: true });
+      const sent = await sendTelegramMessage(chatId, initialStatusText, { _transient: true });
       messageId = sent && Number.isSafeInteger(Number(sent.message_id))
         ? Number(sent.message_id)
         : null;
@@ -427,41 +431,104 @@ function createBotChat(options = {}) {
     }
 
     let stopped = false;
-    let editing = false;
-    let editInFlight = Promise.resolve();
+    let nextStatusEditAt = 0;
+    let consecutiveStatusEditFailures = 0;
     let streamedText = '';
-    let lastRenderedText = '';
+    let desiredStatusText = initialStatusText;
+    let lastSentStatusText = desiredStatusText;
+    let statusEditInFlight = false;
+    let statusEditPromise = null;
+    let statusFlushTimer = null;
     const previewLimit = 3_800;
 
-    const elapsedSeconds = () => Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+    const elapsedSeconds = () => Math.max(0, Number((process.hrtime.bigint() - startedAt) / 1_000_000_000n));
     const editStatus = async (text, replyMarkup) => {
       if (!messageId) return false;
+      const requestStartedAt = Date.now();
       try {
         await editTelegramMessage(chatId, messageId, text, replyMarkup);
+        const durationMs = Math.max(0, Date.now() - requestStartedAt);
+        consecutiveStatusEditFailures = 0;
+        if (nextStatusEditAt <= Date.now()) nextStatusEditAt = 0;
+        if (durationMs >= 1_500) {
+          console.warn('Telegram generation timer edit was slow.', {
+            durationMs,
+            elapsedSeconds: elapsedSeconds()
+          });
+        }
         return true;
-      } catch {
+      } catch (error) {
+        if (isTelegramMessageNotModified(error)) {
+          consecutiveStatusEditFailures = 0;
+          nextStatusEditAt = 0;
+          return true;
+        }
+        const errorCode = Number(error && (error.telegramErrorCode || error.status)) || null;
+        const retryAfterMs = Math.max(0, Number(error && error.retryAfterSeconds) || 0) * 1_000;
+        consecutiveStatusEditFailures += 1;
+        const exponentialBackoffMs = Math.min(
+          10_000,
+          1_000 * (2 ** Math.min(consecutiveStatusEditFailures - 1, 3))
+        );
+        const backoffMs = Math.max(retryAfterMs, exponentialBackoffMs);
+        nextStatusEditAt = Math.max(nextStatusEditAt, Date.now() + backoffMs);
+        console.warn('Telegram generation timer edit failed.', {
+          errorCode,
+          retryAfterMs,
+          backoffMs,
+          elapsedSeconds: elapsedSeconds()
+        });
         return false;
       }
     };
     const buildLiveText = () => {
-      const seconds = elapsedSeconds();
-      if (!streamedText) return 'Генерируем ответ... (' + seconds + ' сек.)';
+      const elapsedLabel = formatElapsedDuration(elapsedSeconds(), language);
+      if (!streamedText) return generatingLabel + ' (' + elapsedLabel + ')';
       const preview = streamedText.slice(0, previewLimit);
       const continuation = streamedText.length > previewLimit
-        ? '\n\n…Продолжаю генерацию…'
+        ? continuationLabel
         : '';
-      return preview + continuation + '\n\n⏳ ' + seconds + ' сек.';
+      return preview + continuation + '\n\n⏳ ' + elapsedLabel;
+    };
+
+    const flushStatusEditQueue = async () => {
+      if (stopped || !messageId || statusEditInFlight ||
+          !desiredStatusText || desiredStatusText === lastSentStatusText) return;
+      if (Date.now() < nextStatusEditAt) return;
+
+      const textToSend = desiredStatusText;
+      statusEditInFlight = true;
+      try {
+        if (await editStatus(textToSend)) lastSentStatusText = textToSend;
+      } finally {
+        statusEditInFlight = false;
+      }
+    };
+
+    const scheduleStatusEdit = () => {
+      if (stopped || !messageId || statusEditPromise || statusFlushTimer ||
+          !desiredStatusText || desiredStatusText === lastSentStatusText) return;
+
+      const delayMs = Math.max(0, nextStatusEditAt - Date.now());
+      statusFlushTimer = setTimeout(() => {
+        statusFlushTimer = null;
+        if (stopped) return;
+
+        statusEditPromise = flushStatusEditQueue().finally(() => {
+          statusEditPromise = null;
+          if (!stopped && desiredStatusText !== lastSentStatusText) {
+            scheduleStatusEdit();
+          }
+        });
+      }, delayMs);
+      if (typeof statusFlushTimer.unref === 'function') statusFlushTimer.unref();
     };
 
     const timer = setInterval(() => {
-      if (stopped || editing || !messageId) return;
-      const liveText = buildLiveText();
-      if (liveText === lastRenderedText) return;
-      editing = true;
-      editInFlight = editStatus(liveText)
-        .then((ok) => { if (ok) lastRenderedText = liveText; })
-        .finally(() => { editing = false; });
-    }, 1_000);
+      if (stopped || !messageId) return;
+      desiredStatusText = buildLiveText();
+      scheduleStatusEdit();
+    }, 5_000);
     if (typeof timer.unref === 'function') timer.unref();
 
     return {
@@ -477,7 +544,11 @@ function createBotChat(options = {}) {
       async finish(finalText) {
         stopped = true;
         clearInterval(timer);
-        await editInFlight;
+        if (statusFlushTimer) {
+          clearTimeout(statusFlushTimer);
+          statusFlushTimer = null;
+        }
+        if (statusEditPromise) await statusEditPromise;
         const seconds = elapsedSeconds();
         if (!messageId) {
           if (finalText) await sendText(chatId, finalText);
@@ -491,7 +562,7 @@ function createBotChat(options = {}) {
           try {
             await deleteTelegramMessage(chatId, messageId);
           } catch {
-            await editStatus('Ответ готов за ' + seconds + ' сек.');
+            await editStatus((english ? 'Answer ready in ' : 'Ответ готов за ') + formatElapsedDuration(seconds, language) + '.');
           }
         }
         await clearGenerationIndicatorForCurrentUpdate();
@@ -500,7 +571,11 @@ function createBotChat(options = {}) {
       async finishRich(richMessage) {
         stopped = true;
         clearInterval(timer);
-        await editInFlight;
+        if (statusFlushTimer) {
+          clearTimeout(statusFlushTimer);
+          statusFlushTimer = null;
+        }
+        if (statusEditPromise) await statusEditPromise;
         const seconds = elapsedSeconds();
         if (!messageId) {
           await sendTelegramRichMessage(chatId, richMessage);

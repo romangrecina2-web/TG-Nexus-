@@ -77,14 +77,14 @@
     }
     store.save();
 
-    const indicator = await startGenerationIndicator(message.chat.id);
+    const indicator = await startGenerationIndicator(message.chat.id, user.language);
     let answer;
     try {
       answer = await requestAssistant(user, chat);
     } catch (error) {
       const reason = sanitizeProviderError(error && error.message || t('Невідома помилка постачальника.', 'Unknown provider error.'));
       const elapsed = indicator.elapsedSeconds();
-      const elapsedLabel = elapsed < 1 ? t('менше 1 с', 'under 1 sec') : elapsed + t(' с', ' sec');
+      const elapsedLabel = elapsed < 1 ? t('менше 1 с', 'under 1 sec') : formatElapsedDuration(elapsed, user.language);
       const failureText = t('Не вдалося отримати відповідь від ШІ за ', 'Could not get an AI response in ') + elapsedLabel + '\n' + t('Причина: ', 'Reason: ') + reason;
       await finishGenerationFailure(indicator, failureText, userMessage.id, '🔄 ' + t('Повторити запит', 'Retry request'));
       return;
@@ -150,7 +150,7 @@
     pendingRegenerationRequests.add(lockKey);
     try {
       await safeAnswerCallback(query.id, t('Перегенерую відповідь…', 'Regenerating response…'));
-      const indicator = await startGenerationIndicator(message.chat.id);
+      const indicator = await startGenerationIndicator(message.chat.id, user.language);
       const promptMessage = targetChat.messages[promptIndex];
       let answer;
       try {
@@ -162,7 +162,7 @@
       } catch (error) {
         const reason = sanitizeProviderError(error && error.message || 'Неизвестная ошибка провайдера.');
         const elapsed = indicator.elapsedSeconds();
-        const elapsedLabel = elapsed < 1 ? 'меньше 1 сек.' : elapsed + ' сек.';
+        const elapsedLabel = elapsed < 1 ? t('менше 1 с', 'under 1 sec') : formatElapsedDuration(elapsed, user.language);
         const failureText = t('Не вдалося перегенерувати відповідь за ', 'Could not regenerate the response in ') + elapsedLabel +
           '\n' + t('Причина: ', 'Reason: ') + reason;
         await finishGenerationFailure(indicator, failureText, requestId, '🔄 ' + t('Повторити запит', 'Retry request'));
