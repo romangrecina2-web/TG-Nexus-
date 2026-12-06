@@ -688,6 +688,8 @@
               await rawSendTelegramMessage(entry.chatId, entry.text, entry.options || {});
             }
             store.markOutboxDelivered(updateId, fallback.index);
+            if (typeof store.flush === 'function') await store.flush();
+            continue;
           }
         }
       } else {

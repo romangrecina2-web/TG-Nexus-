@@ -839,9 +839,20 @@ test('worker reprocesses an interrupted generation when only a transient indicat
   let handlerCalls = 0;
   ctx.bot.startUpdateWorker(async (update) => {
     handlerCalls += 1;
-    await ctx.bot.sendMessage(update.message.chat.id, 'Генерируем ответ...', { _transient: true });
+    const indicator = ctx.bot.store.getGenerationIndicator(update.update_id);
+    if (!indicator) {
+      const sent = await ctx.bot.sendMessage(
+        update.message.chat.id, 'Генерируем ответ...', { _transient: true }
+      );
+      ctx.bot.store.setGenerationIndicator(update.update_id, {
+        chatId: update.message.chat.id,
+        messageId: sent.message_id
+      });
+    }
+    assert.equal(ctx.bot.store.getOutboxState(update.update_id).exists, false);
     if (handlerCalls === 1) throw new Error('simulated generation interruption');
     await ctx.bot.sendMessage(update.message.chat.id, 'Готовый ответ');
+    ctx.bot.store.clearGenerationIndicator(update.update_id);
   }, { concurrency: 1, maxAttempts: 3 });
 
   ctx.bot.enqueueUpdate({ update_id: 7051, message: message('Проверка', 123456, 7051) });
