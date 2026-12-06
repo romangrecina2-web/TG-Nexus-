@@ -862,8 +862,6 @@ async function handleWebhook(req, res, dependencies = {}) {
       throw error;
     }
     const result = await textBot.enqueueUpdate(update);
-    if (typeof textBot.flushStorage === 'function') await textBot.flushStorage();
-    else if (textBot.store && typeof textBot.store.flush === 'function') await textBot.store.flush();
     webhookDiagnostics.updatesProcessed += 1;
     webhookDiagnostics.lastProcessedAt = new Date().toISOString();
     return json(res, 200, {
@@ -910,9 +908,7 @@ async function handleSync(req, res, bot = botChat) {
 
   try {
     if (payload.action === 'pull') {
-      if (typeof bot.flushStorage === 'function') await bot.flushStorage();
       const state = bot.getSyncState(auth.id);
-      if (typeof bot.flushStorage === 'function') await bot.flushStorage();
       return json(res, 200, { ok: true, state });
     }
 
@@ -952,7 +948,6 @@ async function handleSync(req, res, bot = botChat) {
       if (!saved) return json(res, 400, { ok: false, error: 'Не удалось безопасно сохранить API-ключ.' });
     }
 
-    if (typeof bot.flushStorage === 'function') await bot.flushStorage();
     const updated = bot.getSyncState(auth.id);
     return json(res, 200, { ok: true, state: updated });
   } catch (error) {
@@ -1390,25 +1385,25 @@ function createServer(options = {}) {
 }
 
 if (require.main === module) {
-  let server = null;
+  const server = createServer();
   let shuttingDown = false;
-
+  botChat.startUpdateWorker(processTelegramUpdate, {
+    concurrency: Number(process.env.UPDATE_WORKER_CONCURRENCY) || 3,
+    maxAttempts: Number(process.env.UPDATE_MAX_ATTEMPTS) || 8
+  });
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log('Bot API listening on port ' + PORT);
+    configureWebhook().then(async (ok) => {
+      await configureWebAppMenuButton();
+      scheduleWebhookMaintenance(ok ? 5 : 0);
+    }).catch(() => scheduleWebhookMaintenance(0));
+  });
   async function shutdown(signal) {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log('Graceful shutdown started.', { signal });
-    if (server) server.close();
+    server.close();
     const drained = await botChat.stopUpdateWorker({ timeoutMs: 20_000 });
-    if (drained && botChat.store && typeof botChat.store.flush === 'function') {
-      try {
-        await botChat.store.flush();
-      } catch (error) {
-        console.error('Storage flush failed during shutdown.', {
-          errorName: error && error.name ? error.name : 'Error'
-        });
-        process.exitCode = 1;
-      }
-    }
     if (!drained) {
       console.warn('Shutdown deadline reached; unfinished updates will be recovered on next start.');
       process.exitCode = 1;
@@ -1417,36 +1412,8 @@ if (require.main === module) {
       console.log('Graceful shutdown complete.');
     }
   }
-
   process.once('SIGTERM', () => { void shutdown('SIGTERM'); });
   process.once('SIGINT', () => { void shutdown('SIGINT'); });
-
-  (async () => {
-    if (botChat.store && typeof botChat.store.initialize === 'function') {
-      await botChat.store.initialize();
-    }
-    server = createServer();
-    botChat.startUpdateWorker(processTelegramUpdate, {
-      concurrency: Number(process.env.UPDATE_WORKER_CONCURRENCY) || 3,
-      maxAttempts: Number(process.env.UPDATE_MAX_ATTEMPTS) || 8
-    });
-    if (botChat.store && typeof botChat.store.flush === 'function') {
-      await botChat.store.flush();
-    }
-    server.listen(PORT, '0.0.0.0', () => {
-      console.log('Bot API listening on port ' + PORT);
-      configureWebhook().then(async (ok) => {
-        await configureWebAppMenuButton();
-        scheduleWebhookMaintenance(ok ? 5 : 0);
-      }).catch(() => scheduleWebhookMaintenance(0));
-    });
-  })().catch((error) => {
-    console.error('TG Nexus startup failed before listening.', {
-      errorName: error && error.name ? error.name : 'Error',
-      message: String(error && error.message || 'Storage initialization failed.').slice(0, 200)
-    });
-    process.exitCode = 1;
-  });
 }
 
 module.exports = {

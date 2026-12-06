@@ -2,7 +2,7 @@ name: Security checks
 
 on:
   push:
-    branches: [main, B2-release, "security/**"]
+    branches: [main, "security/**"]
   pull_request:
     branches: [main]
 

@@ -271,7 +271,6 @@ async function createProInvoice(chatId, userId, days) {
   store.save();
 
   try {
-    if (typeof store.flush === 'function') await store.flush();
     await telegramRequest('sendInvoice', {
       chat_id: chatId,
       title: 'TG Nexus PRO',
@@ -283,9 +282,6 @@ async function createProInvoice(chatId, userId, days) {
   } catch (error) {
     user.pendingStarPayments = user.pendingStarPayments.filter((item) => item.payload !== payload);
     store.save();
-    if (typeof store.flush === 'function') {
-      try { await store.flush(); } catch {}
-    }
     throw error;
   }
   return { payload, days: plan.days, amount: plan.stars };
@@ -484,8 +480,6 @@ async function handleProRefundCommand(chatId, actorId, args) {
       payment.refundPendingAt = Date.now();
       store.save();
     }
-    // Persist the refund intent remotely before making the irreversible Telegram API call.
-    if (typeof store.flush === 'function') await store.flush();
 
     let alreadyRefunded = false;
     try {
