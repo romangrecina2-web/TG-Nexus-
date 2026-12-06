@@ -73,7 +73,7 @@ function formatElapsedDuration(totalSeconds, language = 'ru') {
   return parts.join(' ');
 }
 
-function parseEncryptionKey(value) {}
+function parseEncryptionKey(value) {
   const raw = String(value || '').trim();
   if (/^[a-f0-9]{64}$/i.test(raw)) return Buffer.from(raw, 'hex');
 
