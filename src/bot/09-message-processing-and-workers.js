@@ -80,11 +80,7 @@
     const indicator = await startGenerationIndicator(message.chat.id);
     let answer;
     try {
-      answer = await requestAssistant(user, chat, {
-        onDelta: isCodeArtifactRequest(text)
-          ? null
-          : (delta, reset) => indicator.update(delta, reset)
-      });
+      answer = await requestAssistant(user, chat);
     } catch (error) {
       const reason = sanitizeProviderError(error && error.message || t('Невідома помилка постачальника.', 'Unknown provider error.'));
       const elapsed = indicator.elapsedSeconds();
@@ -162,11 +158,7 @@
           ...targetChat,
           messages: targetChat.messages.slice(0, promptIndex + 1)
         };
-        answer = await requestAssistant(user, requestChat, {
-          onDelta: isCodeArtifactRequest(promptMessage.content)
-            ? null
-            : (delta, reset) => indicator.update(delta, reset)
-        });
+        answer = await requestAssistant(user, requestChat);
       } catch (error) {
         const reason = sanitizeProviderError(error && error.message || 'Неизвестная ошибка провайдера.');
         const elapsed = indicator.elapsedSeconds();
