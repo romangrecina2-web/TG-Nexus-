@@ -1,5 +1,6 @@
   function getSyncState(userId) {
     const user = store.getUser(userId);
+    normalizeProviderApiKeys(user);
     return {
       apiBaseUrl: (user.apiBaseUrlExplicit || user.apiKey) ? (user.apiBaseUrl || apiBaseUrl) : '',
       apiProviderId: findProviderByUrl(user.apiBaseUrl || apiBaseUrl)?.id || 'custom',
@@ -14,27 +15,40 @@
       activeChatId: user.activeChatId || null,
       chats: user.chats || [],
       pro: getProStatus(userId),
-      initialized: !!(user.syncInitialized || user.apiKey || user.chats.length || Object.keys(user.settings || {}).length || user.modelExplicit || user.apiBaseUrlExplicit)
+      initialized: !!(user.syncInitialized || user.apiKey || Object.keys(user.providerApiKeys || {}).length || user.chats.length || Object.keys(user.settings || {}).length || user.modelExplicit || user.apiBaseUrlExplicit)
     };
   }
 
   function applySyncState(userId, input = {}) {
     const user = store.getUser(userId);
+    normalizeProviderApiKeys(user);
     let providerChanged = false;
     if (typeof input.apiBaseUrl === 'string') {
       const nextBase = normalizeApiBase(input.apiBaseUrl);
       if (!nextBase) throw new Error('Invalid API endpoint.');
       const previousBase = normalizeApiBase(user.apiBaseUrl || apiBaseUrl);
-      if (previousBase !== nextBase) { user.apiKey = ''; providerChanged = true; }
+      const previousProviderId = providerCredentialId(user);
+      const requestedProvider = typeof input.apiProviderId === 'string'
+        ? findProviderById(input.apiProviderId) : null;
+      const providerByUrl = findProviderByUrl(nextBase);
+      const nextProviderId = requestedProvider && normalizeApiBase(requestedProvider.url) === nextBase
+        ? requestedProvider.id : providerByUrl ? providerByUrl.id : 'custom';
+      const nextCredentialId = nextProviderId === 'custom'
+        ? customProviderCredentialId(nextBase) : nextProviderId;
+      providerChanged = previousBase !== nextBase || previousProviderId !== nextCredentialId;
+      if (providerChanged && user.apiKey) {
+        rememberProviderApiKey(user, previousProviderId, user.apiKey);
+      }
+      if (providerChanged) user.apiKey = '';
       user.apiBaseUrl = nextBase;
-      user.apiProviderId = findProviderByUrl(nextBase)?.id || input.apiProviderId || 'custom';
+      user.apiProviderId = nextProviderId;
       user.apiBaseUrlExplicit = true;
+      if (providerChanged) activateProviderApiKey(user, nextCredentialId);
     }
     if (input.apiProtocol === 'openai' || input.apiProtocol === 'anthropic' || input.apiProtocol === 'responses') {
       user.apiProtocol = input.apiProtocol;
     }
     if (['bearer', 'key', 'api-key', 'x-api-key'].includes(input.apiAuthType)) {
-      if (user.apiAuthType !== input.apiAuthType) { user.apiKey = ''; providerChanged = true; }
       user.apiAuthType = input.apiAuthType;
     }
     if (typeof input.modelsEndpoint === 'boolean') user.modelsEndpoint = input.modelsEndpoint;
@@ -114,7 +128,7 @@
     } else if (typeof input.activeChatId === 'string' && user.chats.some((chat) => chat.id === input.activeChatId)) {
       user.activeChatId = input.activeChatId;
     }
-    user.apiProviderId = findProviderByUrl(user.apiBaseUrl || apiBaseUrl)?.id || user.apiProviderId || 'custom';
+    user.apiProviderId = providerCredentialId(user);
     user.syncInitialized = true;
     store.save();
     return getSyncState(userId);
@@ -122,9 +136,18 @@
 
   async function setApiKey(userId, apiKey, endpoint, apiAuthType, apiProtocol, modelsEndpoint) {
     const user = store.getUser(userId);
+    normalizeProviderApiKeys(user);
     const providerBase = normalizeApiBase(endpoint || user.apiBaseUrl || apiBaseUrl);
     if (!providerBase || typeof apiKey !== 'string' || !apiKey.trim() || apiKey.length > 2_048 || /\s/.test(apiKey)) {
       throw new Error('Invalid API key or endpoint.');
+    }
+    const previousProviderId = providerCredentialId(user);
+    const nextProviderId = findProviderByUrl(providerBase)?.id || 'custom';
+    const nextCredentialId = nextProviderId === 'custom'
+      ? customProviderCredentialId(providerBase) : nextProviderId;
+    if (previousProviderId !== nextCredentialId && user.apiKey) {
+      rememberProviderApiKey(user, previousProviderId, user.apiKey);
+      user.apiKey = '';
     }
     const candidate = {
       ...user,
@@ -133,11 +156,12 @@
       modelsEndpoint: typeof modelsEndpoint === 'boolean' ? modelsEndpoint : user.modelsEndpoint
     };
     user.apiBaseUrl = providerBase;
-    user.apiProviderId = findProviderByUrl(providerBase)?.id || 'custom';
+    user.apiProviderId = nextCredentialId;
     user.apiBaseUrlExplicit = true;
     user.apiAuthType = candidate.apiAuthType;
     user.apiProtocol = candidate.apiProtocol;
     user.modelsEndpoint = candidate.modelsEndpoint;
+    rememberProviderApiKey(user, providerCredentialId(user), apiKey);
     user.apiKey = apiKey;
     store.save();
     return true;
@@ -145,7 +169,7 @@
 
   function clearApiKey(userId) {
     const user = store.getUser(userId);
-    user.apiKey = '';
+    removeProviderApiKey(user, providerCredentialId(user));
     store.save();
     return true;
   }
@@ -170,6 +194,8 @@
     withMessageThread,
     ensureTelegramTopic,
     setTelegramTopicsEnabled,
+    initializeStorage: () => store.initialize(),
+    flushStorage: () => store.flush(),
     store,
     apiBaseUrl
   };
@@ -181,6 +207,7 @@ module.exports = {
   DEFAULT_MODEL,
   createBotChat,
   createEncryptedStore,
+  createSupabaseRelationalStorage,
   normalizeApiBase,
   parseEncryptionKey,
   markdownToTelegramHtml,

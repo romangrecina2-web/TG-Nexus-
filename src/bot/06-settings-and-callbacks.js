@@ -16,8 +16,104 @@ const pendingAdminInput = new Map();
     return (activeChat(user) || {}).model || user.model || defaultModelForUser(user) || uiText(user, 'не вибрана', 'not selected');
   }
 
+  const MAX_PROVIDER_API_KEYS = 15;
+
+  function normalizedProviderCredentialId(value) {
+    const id = String(value || 'custom').trim().toLowerCase();
+    return id && id.length <= 64 && /^[a-z0-9][a-z0-9._-]*$/.test(id) ? id : 'custom';
+  }
+
+  function providerCredentialId(user) {
+    const base = normalizeApiBase(user.apiBaseUrl || apiBaseUrl);
+    const configuredId = normalizedProviderCredentialId(user.apiProviderId);
+    const configuredProvider = findProviderById(configuredId);
+    if (configuredProvider && normalizeApiBase(configuredProvider.url) === base) return configuredProvider.id;
+    const providerByUrl = findProviderByUrl(base);
+    if (providerByUrl) return providerByUrl.id;
+    return customProviderCredentialId(base);
+  }
+
+  function trimProviderApiKeys(user) {
+    const entries = Object.entries(user.providerApiKeys || {});
+    if (entries.length <= MAX_PROVIDER_API_KEYS) return [];
+    entries.sort((left, right) =>
+      (Number(left[1].savedAt) || 0) - (Number(right[1].savedAt) || 0) ||
+      left[0].localeCompare(right[0]));
+    const removed = entries.slice(0, entries.length - MAX_PROVIDER_API_KEYS).map(([id]) => id);
+    for (const id of removed) delete user.providerApiKeys[id];
+    if (removed.includes(providerCredentialId(user))) user.apiKey = '';
+    return removed;
+  }
+
+  function normalizeProviderApiKeys(user) {
+    const source = user.providerApiKeys && typeof user.providerApiKeys === 'object' &&
+      !Array.isArray(user.providerApiKeys) ? user.providerApiKeys : {};
+    const activeId = providerCredentialId(user);
+    const normalized = {};
+    for (const [rawId, rawEntry] of Object.entries(source)) {
+      const normalizedId = normalizedProviderCredentialId(rawId);
+      // Legacy snapshots stored only one credential under "custom". It belongs
+      // to the currently configured custom endpoint and is migrated on read.
+      const id = normalizedId === 'custom' && activeId !== 'custom' ? activeId : normalizedId;
+      const key = typeof rawEntry === 'string' ? rawEntry : rawEntry && rawEntry.key;
+      if (typeof key !== 'string' || !key.trim() || key.length > 2_048 || /\s/.test(key)) continue;
+      const savedAt = typeof rawEntry === 'object' && rawEntry
+        ? Math.max(0, Number(rawEntry.savedAt) || Number(rawEntry.lastUsedAt) || Number(rawEntry.updatedAt) || 0) : 0;
+      if (!normalized[id] || savedAt >= normalized[id].savedAt) {
+        normalized[id] = { key, savedAt };
+      }
+    }
+
+    if (typeof user.apiKey === 'string' && user.apiKey.trim() &&
+        user.apiKey.length <= 2_048 && !/\s/.test(user.apiKey)) {
+      const previous = normalized[activeId];
+      if (!previous || previous.key !== user.apiKey) {
+        normalized[activeId] = { key: user.apiKey, savedAt: Date.now() };
+      }
+    }
+    user.apiProviderId = activeId;
+    user.providerApiKeys = normalized;
+    trimProviderApiKeys(user);
+    if (!user.apiKey && user.providerApiKeys[activeId]) {
+      user.apiKey = user.providerApiKeys[activeId].key;
+    }
+    return user.providerApiKeys;
+  }
+
+  function rememberProviderApiKey(user, providerId, apiKey, savedAt = Date.now()) {
+    const id = normalizedProviderCredentialId(providerId);
+    if (typeof apiKey !== 'string' || !apiKey.trim() || apiKey.length > 2_048 || /\s/.test(apiKey)) {
+      throw new Error('Invalid provider API key.');
+    }
+    const keys = normalizeProviderApiKeys(user);
+    const previous = keys[id];
+    keys[id] = previous && previous.key === apiKey
+      ? { key: apiKey, savedAt: previous.savedAt }
+      : { key: apiKey, savedAt: Math.max(0, Number(savedAt) || Date.now()) };
+    trimProviderApiKeys(user);
+    if (providerCredentialId(user) === id) user.apiKey = apiKey;
+    return keys[id] || null;
+  }
+
+  function activateProviderApiKey(user, providerId) {
+    const id = normalizedProviderCredentialId(providerId);
+    const keys = normalizeProviderApiKeys(user);
+    const entry = keys[id];
+    user.apiKey = entry ? entry.key : '';
+    trimProviderApiKeys(user);
+    return user.apiKey;
+  }
+
+  function removeProviderApiKey(user, providerId) {
+    const id = normalizedProviderCredentialId(providerId);
+    const keys = normalizeProviderApiKeys(user);
+    delete keys[id];
+    user.providerApiKeys = keys;
+    if (providerCredentialId(user) === id) user.apiKey = '';
+  }
+
   function currentProviderName(user) {
-    const provider = currentProvider(user);
+    const provider = findProviderById(providerCredentialId(user)) || currentProvider(user);
     return provider ? provider.name : uiText(user, 'Власний endpoint', 'Custom endpoint');
   }
 
@@ -26,12 +122,15 @@ const pendingAdminInput = new Map();
     if (!provider) return { ok: false, reason: 'unknown' };
     const nextBase = normalizeApiBase(provider.url);
     if (!nextBase) return { ok: false, reason: 'invalid' };
-    if (normalizeApiBase(user.apiBaseUrl || apiBaseUrl) === nextBase &&
+    const currentBase = normalizeApiBase(user.apiBaseUrl || apiBaseUrl);
+    const currentId = providerCredentialId(user);
+    if (currentId === provider.id && currentBase === nextBase &&
         user.apiProtocol === provider.protocol && user.apiAuthType === provider.authType &&
         user.modelsEndpoint === (provider.modelsEndpoint !== false)) {
       return { ok: true, changed: false, provider };
     }
 
+    normalizeProviderApiKeys(user);
     const previous = {
       apiBaseUrl: user.apiBaseUrl,
       apiBaseUrlExplicit: user.apiBaseUrlExplicit,
@@ -40,18 +139,21 @@ const pendingAdminInput = new Map();
       apiAuthType: user.apiAuthType,
       modelsEndpoint: user.modelsEndpoint,
       apiKey: user.apiKey,
+      providerApiKeys: JSON.parse(JSON.stringify(user.providerApiKeys || {})),
       model: user.model,
       modelExplicit: user.modelExplicit,
       chatModels: user.chats.map((chat) => ({ chat, model: chat.model }))
     };
+    if (user.apiKey) rememberProviderApiKey(user, currentId, user.apiKey);
+    user.apiKey = '';
     user.apiBaseUrl = nextBase;
     user.apiBaseUrlExplicit = true;
     user.apiProviderId = provider.id;
     user.apiProtocol = provider.protocol || 'openai';
     user.apiAuthType = provider.authType || 'bearer';
     user.modelsEndpoint = provider.modelsEndpoint !== false;
-    user.apiKey = normalizeApiBase(previous.apiBaseUrl || apiBaseUrl) === nextBase ? previous.apiKey : '';
-    if (normalizeApiBase(previous.apiBaseUrl || apiBaseUrl) !== nextBase) {
+    activateProviderApiKey(user, provider.id);
+    if (currentBase !== nextBase) {
       user.model = provider.defaultModel || '';
       user.modelExplicit = true;
       for (const chat of user.chats) chat.model = user.model;
@@ -67,13 +169,14 @@ const pendingAdminInput = new Map();
         apiAuthType: previous.apiAuthType,
         modelsEndpoint: previous.modelsEndpoint,
         apiKey: previous.apiKey,
+        providerApiKeys: previous.providerApiKeys,
         model: previous.model,
         modelExplicit: previous.modelExplicit
       });
       for (const item of previous.chatModels) item.chat.model = item.model;
       throw error;
     }
-    return { ok: true, changed: true, provider };
+    return { ok: true, changed: true, provider, restoredKey: Boolean(user.apiKey) };
   }
 
   function currentTokenLimit(user) {
@@ -158,7 +261,7 @@ const pendingAdminInput = new Map();
         PROVIDER_CATALOG.slice(start, start + 10).map((provider) =>
           (current && current.id === provider.id ? '✓ ' : '• ') + provider.name + ' (' + provider.id + ')'
         ).join('\n') + '\n' + t('Сторінка ', 'Page ') + (page + 1) + t(' із ', ' of ') + Math.ceil(PROVIDER_CATALOG.length / 10) +
-        t('. Під час зміни постачальника старий ключ і модель буде вимкнено.', '. Changing the provider disables the previous key and model.');
+        t('. Ключі зберігаються окремо для кожного постачальника: максимум 15; першим видаляється найдавніше збережений ключ.', '. Keys are stored separately per provider: up to 15; the oldest saved key is removed when the limit is exceeded.');
     }
 
     const settings = getEffectiveUserSettings(user.id, user.settings || {});
