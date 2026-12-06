@@ -4845,7 +4845,7 @@ async function handlePromoListCommand(chatId, userId) {
       return true;
     }
     if (command === 'version') {
-      await sendText(chatId, 'B2 Release');
+      await sendText(chatId, 'B3 Release');
       return true;
     }
     if (command === 'info') {
