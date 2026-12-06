@@ -509,6 +509,29 @@ test('/start asks for a language before showing the agreement', async () => {
   assert.equal(user.language, undefined);
 });
 
+test('/help describes the Telegram bot instead of the removed Mini App', async () => {
+  const user = { language: 'en', termsAcceptedVersion: '2026-12-02-v1' };
+  const sent = [];
+  const bot = {
+    store: { enabled: true, getUser: () => user },
+    async sendMessage(chatId, text, options) { sent.push({ chatId, text, options }); }
+  };
+  await processTelegramUpdate({
+    message: {
+      message_id: 94,
+      text: '/help',
+      chat: { id: 123456, type: 'private' },
+      from: { id: 123456, is_bot: false }
+    }
+  }, bot);
+
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].text, /works directly in this Telegram chat/i);
+  assert.match(sent[0].text, /\/info/);
+  assert.match(sent[0].text, /https:\/\/t\.me\/TG_Nexus_official/);
+  assert.doesNotMatch(sent[0].text, /Mini App/i);
+});
+
 test('language selection is persisted and opens the Ukrainian agreement', async () => {
   const user = {};
   const sent = [];
