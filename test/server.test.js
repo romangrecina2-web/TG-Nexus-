@@ -5,6 +5,8 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 
 process.env.BOT_TOKEN = 'unit-test-bot-token-never-used-in-production';
+// Tests exercise the gateway guard explicitly; other HTTP tests remain independent of deployment secrets.
+process.env.TG_NEXUS_GATEWAY_AUTH_REQUIRED = 'false';
 const {
   MAX_INIT_DATA_AGE_SECONDS,
   createRateLimiter,
