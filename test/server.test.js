@@ -108,6 +108,29 @@ async function withListeningServer(server, callback) {
   }
 }
 
+test('gateway rejects missing and incorrect secrets and accepts the configured secret', async () => {
+  const gatewaySecret = 'gateway-test-secret-0123456789-0123456789';
+  const server = createServer({ gatewayAuthRequired: true, gatewaySecret });
+
+  await withListeningServer(server, async (baseUrl) => {
+    const missing = await fetch(baseUrl + '/health');
+    assert.equal(missing.status, 403);
+    assert.deepEqual(await missing.json(), { ok: false, error: 'Forbidden.' });
+
+    const incorrect = await fetch(baseUrl + '/health', {
+      headers: { 'x-tg-nexus-gateway': 'wrong-secret-value-that-is-long-enough-000' }
+    });
+    assert.equal(incorrect.status, 403);
+
+    const accepted = await fetch(baseUrl + '/health', {
+      headers: { 'x-tg-nexus-gateway': gatewaySecret }
+    });
+    assert.equal(accepted.status, 200);
+    const payload = await accepted.json();
+    assert.equal(payload.ok, true);
+  });
+});
+
 async function postWebhook(baseUrl, update, secret) {
   const response = await fetch(baseUrl + '/telegram/webhook', {
     method: 'POST',
