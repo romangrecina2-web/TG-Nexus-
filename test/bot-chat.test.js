@@ -624,6 +624,74 @@ test('normal messages create a chat automatically and send the AI response', asy
   assert.match(completion.messages[0].content, /Отвечай без таблиц и заголовков #/);
 });
 
+test('assistant response extraction supports legacy completion text fields', async () => {
+  const ctx = makeBot({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ choices: [{ text: 'Legacy completion response.' }] })
+    })
+  });
+  const user = ctx.bot.store.getUser(123456);
+  user.apiKey = 'valid-key';
+  user.model = 'test/model-a';
+  user.modelExplicit = true;
+  ctx.bot.store.save();
+
+  await ctx.bot.handleMessage(message('Проверь совместимость формата ответа.'));
+
+  assert.match(ctx.editedRichMessages.at(-1).richMessage.markdown, /^Legacy completion response\./);
+  assert.equal(ctx.bot.store.getUser(123456).chats[0].messages.at(-1).content, 'Legacy completion response.');
+});
+
+test('assistant response extraction uses provider refusal text when message content is empty', async () => {
+  const ctx = makeBot({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        choices: [{ message: { content: null, refusal: 'This request was refused.' } }]
+      })
+    })
+  });
+  const user = ctx.bot.store.getUser(123456);
+  user.apiKey = 'valid-key';
+  user.model = 'test/model-a';
+  user.modelExplicit = true;
+  ctx.bot.store.save();
+
+  await ctx.bot.handleMessage(message('Проверь обработку отказа провайдера.'));
+
+  assert.match(ctx.editedRichMessages.at(-1).richMessage.markdown, /^This request was refused\./);
+});
+
+test('successful provider responses with invalid JSON show a specific parse error', async () => {
+  const ctx = makeBot({
+    fetchImpl: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => { throw new SyntaxError('Unexpected token in upstream body'); }
+    }),
+    failRichSends: true,
+    failRichEdits: true
+  });
+  const user = ctx.bot.store.getUser(123456);
+  user.apiKey = 'valid-key';
+  user.model = 'test/model-a';
+  user.modelExplicit = true;
+  ctx.bot.store.save();
+
+  await ctx.bot.handleMessage(message('Проверь ошибочный JSON от провайдера.'));
+
+  assert.ok(ctx.editedMessages.some((item) =>
+    item.text.includes('Provider returned an empty or invalid JSON response body (HTTP 200).')
+  ));
+  assert.equal(
+    ctx.bot.store.getUser(123456).chats[0].messages.filter((item) => item.role === 'assistant').length,
+    0
+  );
+});
+
 test('provider errors fall back to a plain-text status when Rich message delivery fails', async () => {
   const ctx = makeBot({
     fetchImpl: async () => { throw new Error('Upstream request timed out'); },
