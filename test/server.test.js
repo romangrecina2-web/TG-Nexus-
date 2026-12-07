@@ -831,14 +831,10 @@ test('production Gateway rejects direct application routes and limits direct hea
     });
     assert.equal(directWebhook.status, 403);
 
-    const wrong = await fetch(baseUrl + '/health', {
+    const wrong = await fetch(baseUrl + '/health/ready', {
       headers: { 'x-tg-nexus-gateway': 'wrong-production-secret-0123456789' }
     });
-    assert.equal(wrong.status, 200);
-    assert.deepEqual(await wrong.json(), {
-      ok: true,
-      service: 'telegram-bot-api'
-    });
+    assert.equal(wrong.status, 403);
 
     const accepted = await fetch(baseUrl + '/health', {
       headers: { 'x-tg-nexus-gateway': gatewaySecret }
