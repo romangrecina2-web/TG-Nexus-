@@ -421,11 +421,18 @@
     const toolCalls = [];
     for (const item of output) {
       if (!item) continue;
-      if (item.type === 'message' && Array.isArray(item.content)) {
-        for (const part of item.content) {
-          if (part && part.type === 'output_text' && typeof part.text === 'string') parts.push(part.text);
-          else if (part && part.type === 'refusal' && typeof part.refusal === 'string') parts.push(part.refusal);
+      if (item.type === 'message') {
+        if (typeof item.content === 'string' && item.content.trim()) {
+          parts.push(item.content);
+        } else if (Array.isArray(item.content)) {
+          for (const part of item.content) {
+            if (part && (part.type === 'output_text' || part.type === 'text') &&
+                typeof part.text === 'string') parts.push(part.text);
+            else if (part && part.type === 'refusal' && typeof part.refusal === 'string') parts.push(part.refusal);
+          }
         }
+      } else if ((item.type === 'output_text' || item.type === 'text') && typeof item.text === 'string') {
+        parts.push(item.text);
       } else if (item.type === 'function_call' && item.name) {
         toolCalls.push({
           id: String(item.call_id || item.id || ''),

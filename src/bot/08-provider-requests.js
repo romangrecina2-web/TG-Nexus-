@@ -188,13 +188,61 @@
     return '';
   }
 
-  function extractAssistantText(payload) {
-    const content = payload && payload.choices && payload.choices[0] &&
-      payload.choices[0].message && payload.choices[0].message.content;
-    if (typeof content === 'string') return content.trim();
-    if (Array.isArray(content)) {
-      return content.map((part) => part && (part.text || part.content) || '')
+  async function readProviderJsonResponse(response) {
+    try {
+      if (!response || typeof response.json !== 'function') {
+        return { payload: {}, error: 'Provider did not return a JSON response body' };
+      }
+      const payload = await response.json();
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return { payload: {}, error: 'Provider returned JSON in an unsupported response format' };
+      }
+      return { payload, error: '' };
+    } catch {
+      return { payload: {}, error: 'Provider returned an empty or invalid JSON response body' };
+    }
+  }
+
+  function providerResponseBodyError(response, detail) {
+    const status = Number(response && response.status);
+    const statusLabel = Number.isFinite(status) && status > 0
+      ? ' (HTTP ' + Math.round(status) + ')'
+      : '';
+    return new Error(String(detail || 'Provider returned an unreadable response body') + statusLabel + '.');
+  }
+
+  function extractProviderTextValue(value) {
+    if (typeof value === 'string') return value.trim();
+    if (Array.isArray(value)) {
+      return value.map((part) => extractProviderTextValue(part))
         .filter(Boolean).join('\n').trim();
+    }
+    if (!value || typeof value !== 'object') return '';
+    for (const key of ['text', 'output_text', 'content', 'refusal']) {
+      if (value[key] === undefined || value[key] === null) continue;
+      const extracted = extractProviderTextValue(value[key]);
+      if (extracted) return extracted;
+    }
+    return '';
+  }
+
+  function extractAssistantText(payload) {
+    const choice = payload && Array.isArray(payload.choices) ? payload.choices[0] : null;
+    const message = choice && choice.message;
+    const candidates = [
+      message && message.content,
+      message && message.refusal,
+      choice && choice.text,
+      payload && payload.output_text,
+      payload && payload.output,
+      payload && payload.response && payload.response.output_text,
+      payload && payload.candidates && payload.candidates[0] &&
+        payload.candidates[0].content && payload.candidates[0].content.parts,
+      payload && payload.content
+    ];
+    for (const candidate of candidates) {
+      const extracted = extractProviderTextValue(candidate);
+      if (extracted) return extracted;
     }
     return '';
   }
@@ -533,7 +581,8 @@
           streamOptions.onDelta
         );
       } else {
-        const payload = await response.json().catch(() => ({}));
+        const parsedResponse = await readProviderJsonResponse(response);
+        const payload = parsedResponse.payload;
         const providerFailure = !response.ok || extractProviderError(payload)
           ? providerErrorFromResponse(response.status, payload, response.headers)
           : null;
@@ -547,6 +596,7 @@
           error.limitSource = providerFailure.metadata && providerFailure.metadata.limit_source || '';
           throw error;
         }
+        if (parsedResponse.error) throw providerResponseBodyError(response, parsedResponse.error);
         normalizedPayload = PROVIDER_ADAPTERS.normalizePayload(profile, payload, request.protocol);
       }
       const assistantMessage = normalizedPayload && normalizedPayload.choices &&
@@ -554,7 +604,15 @@
       const toolCalls = Array.isArray(assistantMessage.tool_calls) ? assistantMessage.tool_calls : [];
       if (!toolCalls.length) {
         const answer = extractAssistantText(normalizedPayload);
-        if (!answer) throw new Error('Provider returned an empty response.');
+        if (!answer) {
+          const selectedChoice = normalizedPayload && Array.isArray(normalizedPayload.choices)
+            ? normalizedPayload.choices[0]
+            : null;
+          const finishReason = String(selectedChoice && selectedChoice.finish_reason || '')
+            .replace(/[^a-z0-9_-]/gi, '').slice(0, 40);
+          const reasonLabel = finishReason ? ' (finish_reason: ' + finishReason + ')' : '';
+          throw new Error('Provider completed the request without readable assistant text' + reasonLabel + '.');
+        }
         return answer.slice(0, MAX_MESSAGE_LENGTH);
       }
 
@@ -663,7 +721,8 @@
         body: JSON.stringify(request.body),
         signal: AbortSignal.timeout(currentRequestTimeout(user) * 1000)
       });
-      const payload = await response.json().catch(() => ({}));
+      const parsedResponse = await readProviderJsonResponse(response);
+      const payload = parsedResponse.payload;
       const providerFailure = !response.ok || extractProviderError(payload)
         ? providerErrorFromResponse(response.status, payload, response.headers)
         : null;
@@ -673,6 +732,7 @@
         }
         return { ok: false, message: providerFailure.message, status: providerFailure.status };
       }
+      if (parsedResponse.error) throw providerResponseBodyError(response, parsedResponse.error);
       const normalized = PROVIDER_ADAPTERS.normalizePayload(profile, payload, request.protocol);
       const answer = extractAssistantText(normalized);
       if (!answer) return { ok: false, message: 'Провайдер ответил без текста. Проверьте совместимость выбранной модели.' };

@@ -80,6 +80,22 @@ test('OpenAI GPT-6.2 Astra Pro alias uses Responses API with pro reasoning mode'
   assert.equal(normalized.usage.total_tokens, 26);
 });
 
+test('Responses API normalization accepts text content parts from compatible endpoints', () => {
+  const openai = catalog.find((item) => item.id === 'openai');
+  const normalized = adapters.normalizePayload(openai, {
+    output: [{
+      type: 'message',
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Text part from a compatible Responses endpoint.' }]
+    }]
+  }, 'responses');
+
+  assert.equal(
+    normalized.choices[0].message.content,
+    'Text part from a compatible Responses endpoint.'
+  );
+});
+
 test('OpenRouter keeps its own GPT-6.2 Astra Pro model ID and Chat Completions route', () => {
   const openrouter = catalog.find((item) => item.id === 'openrouter');
   const request = adapters.buildModelRequest(openrouter, {
