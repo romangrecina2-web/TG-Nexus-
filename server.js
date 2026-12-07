@@ -27,6 +27,8 @@ const WEBHOOK_SECRET = configuredWebhookSecret
     ? configuredWebhookSecret
     : crypto.createHash('sha256').update(configuredWebhookSecret).digest('hex'))
   : crypto.randomBytes(32).toString('hex');
+const configuredGatewaySecret = String(process.env.TG_NEXUS_GATEWAY_SECRET || '').trim();
+const GATEWAY_AUTH_REQUIRED = String(process.env.TG_NEXUS_GATEWAY_AUTH_REQUIRED || '').trim().toLowerCase() === 'true';
 const PORT = Number(process.env.PORT || 10000);
 
 const localSandboxAgent = createLocalSandboxAgent();
@@ -299,6 +301,66 @@ function safeEqualText(left, right) {
   const a = Buffer.from(String(left || ''), 'utf8');
   const b = Buffer.from(String(right || ''), 'utf8');
   return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+
+function validateProductionRuntimeConfiguration(env = process.env) {
+  const read = (key) => String(env[key] || '').trim();
+  if (!read('BOT_TOKEN')) {
+    throw new Error('TG Nexus production requires BOT_TOKEN.');
+  }
+  if (read('TELEGRAM_TEST_SERVER').toLowerCase() === 'true') {
+    throw new Error('TG Nexus production refuses to start with TELEGRAM_TEST_SERVER=true.');
+  }
+
+  // Render exposes RENDER_EXTERNAL_URL on deployed web services.
+  const isRender = Boolean(read('RENDER_EXTERNAL_URL'));
+  if (!isRender) return true;
+
+  if (read('TG_NEXUS_GATEWAY_AUTH_REQUIRED').toLowerCase() !== 'true') {
+    throw new Error('TG Nexus production requires TG_NEXUS_GATEWAY_AUTH_REQUIRED=true on Render.');
+  }
+
+  const gatewaySecretBytes = Buffer.byteLength(read('TG_NEXUS_GATEWAY_SECRET'), 'utf8');
+  if (gatewaySecretBytes < 32 || gatewaySecretBytes > 256) {
+    throw new Error('TG_NEXUS_GATEWAY_SECRET must contain 32-256 bytes on Render.');
+  }
+
+  const webhookSecretBytes = Buffer.byteLength(read('WEBHOOK_SECRET'), 'utf8');
+  if (webhookSecretBytes < 32 || webhookSecretBytes > 256) {
+    throw new Error('WEBHOOK_SECRET must contain 32-256 bytes on Render.');
+  }
+
+  const publicBaseUrlValue = read('PUBLIC_BASE_URL');
+  const renderExternalUrlValue = read('RENDER_EXTERNAL_URL');
+  if (!publicBaseUrlValue || !renderExternalUrlValue) {
+    throw new Error('PUBLIC_BASE_URL and RENDER_EXTERNAL_URL are required on Render.');
+  }
+
+  let publicBaseUrl;
+  let renderExternalUrl;
+  try {
+    publicBaseUrl = new URL(publicBaseUrlValue);
+    renderExternalUrl = new URL(renderExternalUrlValue);
+  } catch {
+    throw new Error('PUBLIC_BASE_URL and RENDER_EXTERNAL_URL must be valid HTTPS URLs.');
+  }
+
+  const isCleanHttpsOrigin = (url) =>
+    url.protocol === 'https:' &&
+    url.pathname === '/' &&
+    !url.search &&
+    !url.hash &&
+    !url.username &&
+    !url.password;
+
+  if (!isCleanHttpsOrigin(publicBaseUrl) || !isCleanHttpsOrigin(renderExternalUrl)) {
+    throw new Error('PUBLIC_BASE_URL and RENDER_EXTERNAL_URL must be HTTPS origins without paths.');
+  }
+  if (publicBaseUrl.origin === renderExternalUrl.origin) {
+    throw new Error('PUBLIC_BASE_URL must use the production Cloudflare Gateway, not the Render origin.');
+  }
+
+  return true;
 }
 
 function isRetryableWebhookError(error) {
@@ -1307,6 +1369,18 @@ async function handleSandboxAgentApi(req, res, pathname, agent) {
 }
 
 function createServer(options = {}) {
+  const gatewaySecret = options.gatewaySecret === undefined
+    ? configuredGatewaySecret
+    : String(options.gatewaySecret || '');
+  const gatewayAuthRequired = options.gatewayAuthRequired === undefined
+    ? GATEWAY_AUTH_REQUIRED
+    : options.gatewayAuthRequired === true;
+  if (gatewayAuthRequired &&
+      (Buffer.byteLength(gatewaySecret, 'utf8') < 32 ||
+       Buffer.byteLength(gatewaySecret, 'utf8') > 256)) {
+    throw new Error('A valid TG_NEXUS_GATEWAY_SECRET is required when gateway authentication is enabled.');
+  }
+
   const webhookDependencies = options.webhookDependencies || {};
   const sandboxAgent = options.localSandboxAgent || localSandboxAgent;
   const webSearchDependencies = options.webSearchDependencies || {};
@@ -1314,6 +1388,15 @@ function createServer(options = {}) {
   const server = http.createServer((req, res) => {
     Promise.resolve().then(async () => {
       const url = new URL(req.url, 'http://localhost');
+
+      if (gatewayAuthRequired &&
+          !safeEqualText(req.headers['x-tg-nexus-gateway'], gatewaySecret)) {
+        // Render's configured health check must remain available, but expose no runtime diagnostics.
+        if (req.method === 'GET' && url.pathname === '/health') {
+          return json(res, 200, { ok: true, service: 'telegram-bot-api' });
+        }
+        return json(res, 403, { ok: false, error: 'Forbidden.' });
+      }
 
       if (url.pathname.startsWith('/api/')) {
         const corsOk = applyCors(req, res);
@@ -1422,6 +1505,7 @@ if (require.main === module) {
   process.once('SIGINT', () => { void shutdown('SIGINT'); });
 
   (async () => {
+    validateProductionRuntimeConfiguration(process.env);
     if (botChat.store && typeof botChat.store.initialize === 'function') {
       await botChat.store.initialize();
     }
@@ -1457,5 +1541,6 @@ module.exports = {
   isRetryableWebhookError,
   processTelegramUpdate,
   safeFileName,
+  validateProductionRuntimeConfiguration,
   validateTelegramInitData
 };
