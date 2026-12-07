@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 
 process.env.BOT_TOKEN = 'unit-test-bot-token-never-used-in-production';
+process.env.TG_NEXUS_GATEWAY_AUTH_REQUIRED = 'false';
 const {
   MAX_INIT_DATA_AGE_SECONDS,
   createRateLimiter,
@@ -12,6 +13,7 @@ const {
   isRetryableWebhookError,
   processTelegramUpdate,
   safeFileName,
+  validateProductionRuntimeConfiguration,
   validateTelegramInitData
 } = require('../server');
 const { createLocalSandboxAgent } = require('../local-sandbox-agent');
@@ -729,5 +731,122 @@ test('serves the AI device agent and relays sandbox jobs without executing them 
       headers: { authorization: 'Bearer ' + connected.sessionToken }
     });
     assert.equal(expiredStatus.status, 401);
+  });
+});
+
+
+function validRenderProductionConfiguration(overrides = {}) {
+  return {
+    BOT_TOKEN: '123456:unit-test-production-token',
+    TELEGRAM_TEST_SERVER: 'false',
+    RENDER_EXTERNAL_URL: 'https://tg-shell-bot-api.onrender.com',
+    TG_NEXUS_GATEWAY_AUTH_REQUIRED: 'true',
+    TG_NEXUS_GATEWAY_SECRET: 'gateway-production-secret-0123456789-abcdef',
+    WEBHOOK_SECRET: 'webhook-production-secret-0123456789-abcdef',
+    PUBLIC_BASE_URL: 'https://tg-nexus-prod-gateway.tgnexus.workers.dev',
+    ...overrides
+  };
+}
+
+test('production runtime requires the Cloudflare Gateway on Render and refuses Telegram Test Server mode', () => {
+  assert.equal(validateProductionRuntimeConfiguration(validRenderProductionConfiguration()), true);
+
+  assert.throws(
+    () => validateProductionRuntimeConfiguration(validRenderProductionConfiguration({
+      TELEGRAM_TEST_SERVER: 'true'
+    })),
+    /TELEGRAM_TEST_SERVER=true/
+  );
+  assert.throws(
+    () => validateProductionRuntimeConfiguration(validRenderProductionConfiguration({
+      TG_NEXUS_GATEWAY_AUTH_REQUIRED: 'false'
+    })),
+    /TG_NEXUS_GATEWAY_AUTH_REQUIRED=true/
+  );
+  assert.throws(
+    () => validateProductionRuntimeConfiguration(validRenderProductionConfiguration({
+      TG_NEXUS_GATEWAY_SECRET: 'too-short'
+    })),
+    /TG_NEXUS_GATEWAY_SECRET/
+  );
+  assert.throws(
+    () => validateProductionRuntimeConfiguration(validRenderProductionConfiguration({
+      WEBHOOK_SECRET: ''
+    })),
+    /WEBHOOK_SECRET/
+  );
+});
+
+test('production webhook URL must be a separate clean HTTPS Gateway origin', () => {
+  assert.throws(
+    () => validateProductionRuntimeConfiguration(validRenderProductionConfiguration({
+      PUBLIC_BASE_URL: 'https://tg-shell-bot-api.onrender.com'
+    })),
+    /production Cloudflare Gateway/
+  );
+  assert.throws(
+    () => validateProductionRuntimeConfiguration(validRenderProductionConfiguration({
+      PUBLIC_BASE_URL: 'http://tg-nexus-prod-gateway.tgnexus.workers.dev'
+    })),
+    /HTTPS origins/
+  );
+  assert.throws(
+    () => validateProductionRuntimeConfiguration(validRenderProductionConfiguration({
+      PUBLIC_BASE_URL: 'https://tg-nexus-prod-gateway.tgnexus.workers.dev/path'
+    })),
+    /HTTPS origins/
+  );
+});
+
+test('local production development requires a bot token but not Render Gateway secrets', () => {
+  assert.equal(validateProductionRuntimeConfiguration({
+    BOT_TOKEN: '123456:local-production-dev-token',
+    TELEGRAM_TEST_SERVER: 'false'
+  }), true);
+  assert.throws(
+    () => validateProductionRuntimeConfiguration({ TELEGRAM_TEST_SERVER: 'false' }),
+    /requires BOT_TOKEN/
+  );
+});
+
+test('production Gateway rejects direct application routes and limits direct health to a liveness response', async () => {
+  const gatewaySecret = 'gateway-production-secret-0123456789-abcdef';
+  const server = createServer({ gatewayAuthRequired: true, gatewaySecret });
+
+  await withListeningServer(server, async (baseUrl) => {
+    const directHealth = await fetch(baseUrl + '/health');
+    assert.equal(directHealth.status, 200);
+    assert.deepEqual(await directHealth.json(), {
+      ok: true,
+      service: 'telegram-bot-api'
+    });
+
+    const directReady = await fetch(baseUrl + '/health/ready');
+    assert.equal(directReady.status, 403);
+
+    const directWebhook = await fetch(baseUrl + '/telegram/webhook', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ update_id: 1 })
+    });
+    assert.equal(directWebhook.status, 403);
+
+    const wrong = await fetch(baseUrl + '/health', {
+      headers: { 'x-tg-nexus-gateway': 'wrong-production-secret-0123456789' }
+    });
+    assert.equal(wrong.status, 200);
+    assert.deepEqual(await wrong.json(), {
+      ok: true,
+      service: 'telegram-bot-api'
+    });
+
+    const accepted = await fetch(baseUrl + '/health', {
+      headers: { 'x-tg-nexus-gateway': gatewaySecret }
+    });
+    assert.equal(accepted.status, 200);
+    const payload = await accepted.json();
+    assert.equal(payload.ok, true);
+    assert.ok(payload.configuration);
+    assert.ok(payload.telegramWebhook);
   });
 });
