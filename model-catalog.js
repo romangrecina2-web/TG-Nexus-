@@ -43,14 +43,12 @@ function normalizeModel(raw, providerId = 'custom') {
     supportedParameters.some((value) => value.includes('reasoning'));
   const supportsTools = supportedParameters.some((value) =>
     ['tools', 'tool_choice', 'function_call', 'functions'].includes(value));
-  // OpenRouter exposes per-token prices. NVIDIA's hosted /v1/models endpoint
-  // lists its Free Endpoint models but does not include pricing fields.
-  // Other providers are not assumed free unless they explicitly mark a model free.
+  // OpenRouter exposes per-token prices. Other providers, including NVIDIA,
+  // may omit pricing and Free Endpoint metadata from their model-list endpoint.
+  // Only mark a model free when the provider gives an explicit positive signal.
   const isFree = providerId === 'openrouter'
     ? promptPrice === 0 && completionPrice === 0
-    : providerId === 'nvidia'
-      ? true
-      : item.is_free === true || item.isFree === true || item.free_endpoint === true;
+    : item.is_free === true || item.isFree === true || item.free_endpoint === true;
 
   return {
     id,

@@ -76,17 +76,12 @@ test('OpenRouter prices are displayed per million tokens', () => {
   assert.equal(catalog.formatPricePerMillion(null), 'Нет данных');
 });
 
-test('NVIDIA hosted model catalogue marks listed chat endpoints as Free Endpoint without pricing fields', () => {
-  const models = [
-    catalog.normalizeModel({ id: 'z-ai/glm-5.3-flash', owned_by: 'z-ai' }, 'nvidia'),
-    catalog.normalizeModel({ id: 'minimaxai/minimax-m3.1-flash', owned_by: 'minimaxai' }, 'nvidia')
-  ];
-
-  assert.ok(models.every((model) => model.isFree === true));
-  assert.deepEqual(catalog.filterModels(models, { free: true }).map((item) => item.id), [
-    'z-ai/glm-5.3-flash',
-    'minimaxai/minimax-m3.1-flash'
-  ]);
+test('NVIDIA model-list entries are not assumed to be free without an explicit status', () => {
+  const unknown = catalog.normalizeModel({ id: 'z-ai/glm-5.3-flash', owned_by: 'z-ai' }, 'nvidia');
+  const explicitFree = catalog.normalizeModel({ id: 'nvidia/example-free', free_endpoint: true }, 'nvidia');
+  assert.equal(unknown.isFree, false);
+  assert.deepEqual(catalog.filterModels([unknown], { free: true }), []);
+  assert.equal(explicitFree.isFree, true);
 });
 
 test('unknown free status from providers other than NVIDIA and OpenRouter is not guessed', () => {
