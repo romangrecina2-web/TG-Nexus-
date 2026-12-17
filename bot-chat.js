@@ -6319,8 +6319,9 @@ async function handlePromoListCommand(chatId, userId) {
   }
 
 
-  async function flushPendingOutbox(updateId) {
-    if (typeof store.flush === 'function') await store.flush();
+  async function flushPendingOutbox(updateId, options = {}) {
+    // runQueuedUpdate already flushes the claimed job before replaying an existing outbox.
+    if (!options.storageAlreadyFlushed && typeof store.flush === 'function') await store.flush();
     const state = store.getOutboxState(updateId);
     for (const entry of state.pending) {
       if (entry.kind === 'document') {
@@ -6414,7 +6415,7 @@ async function handlePromoListCommand(chatId, userId) {
       if (typeof store.flush === 'function') await store.flush();
       const outbox = store.getOutboxState(job.updateId);
       if (outbox.exists) {
-        await flushPendingOutbox(job.updateId);
+        await flushPendingOutbox(job.updateId, { storageAlreadyFlushed: true });
       } else {
         const sourceMessage = job.update && (job.update.message ||
           (job.update.callback_query && job.update.callback_query.message));
