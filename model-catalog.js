@@ -12,6 +12,43 @@ function cleanList(value) {
     .map((item) => item.trim().toLowerCase()).filter(Boolean))];
 }
 
+function extractNvidiaFreeEndpointIds(payload) {
+  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.results)) return null;
+  const resources = payload.results.flatMap((group) =>
+    group && Array.isArray(group.resources) ? group.resources : []);
+  const resultTotal = Number(payload.resultTotal);
+  if (resultTotal > 0 && resources.length === 0) return null;
+  const ids = new Set();
+  for (const resource of resources) {
+    if (!resource || typeof resource !== 'object') continue;
+    const labels = Array.isArray(resource.labels) ? resource.labels : [];
+    const allLabels = labels.flatMap((label) => {
+      if (!label || typeof label !== 'object') return [];
+      return [
+        ...(Array.isArray(label.values) ? label.values : []),
+        ...(Array.isArray(label.unresolvedValues) ? label.unresolvedValues : [])
+      ];
+    }).filter((value) => typeof value === 'string').map((value) => value.trim().toLowerCase());
+    const hasFreeEndpoint = allLabels.includes('free endpoint') || allLabels.includes('nim_type_preview');
+    const supportsChat = allLabels.includes('chat') || allLabels.includes('playgroundtype_chat');
+    if (!hasFreeEndpoint || !supportsChat) continue;
+    const attributes = Array.isArray(resource.attributes) ? resource.attributes : [];
+    const availability = attributes.find((item) =>
+      item && String(item.key || '').toLowerCase() === 'available');
+    if (availability && String(availability.value).toLowerCase() === 'false') continue;
+    const publisherLabel = labels.find((label) =>
+      label && String(label.key || '').toLowerCase() === 'publisher');
+    const publisher = publisherLabel && Array.isArray(publisherLabel.values)
+      ? publisherLabel.values.find((value) => typeof value === 'string' && value.trim())
+      : '';
+    const name = typeof resource.name === 'string' ? resource.name.trim() : '';
+    if (!publisher || !name) continue;
+    const id = String(publisher).trim().toLowerCase() + '/' + name.toLowerCase();
+    if (id.length <= 256 && /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*$/i.test(id)) ids.add(id);
+  }
+  return [...ids];
+}
+
 function normalizeModel(raw, providerId = 'custom') {
   const item = typeof raw === 'string' ? { id: raw } :
     (raw && typeof raw === 'object' ? raw : {});
@@ -144,6 +181,7 @@ function getTags(model) {
 }
 
 module.exports = {
+  extractNvidiaFreeEndpointIds,
   filterModels,
   formatPricePerMillion,
   formatTokens,
