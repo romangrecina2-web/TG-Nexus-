@@ -6734,7 +6734,9 @@ function prepareModelCatalogView(session) {
   const source = Array.isArray(session.models) ? session.models : [];
   const filtered = MODEL_CATALOG.filterModels(source, {
     query: session.query,
-    free: session.filters.free,
+    // NVIDIA /v1/models does not publish Free Endpoint availability.
+    // Keep its catalogue visible rather than falsely classifying every model.
+    free: session.providerId === 'nvidia' ? false : session.filters.free,
     minContext: session.filters.minContext,
     image: session.filters.image,
     file: session.filters.file,
@@ -6786,9 +6788,16 @@ function modelCatalogHomeRich(session, user) {
   ];
   const popular = models.slice(0, 4);
   if (!popular.length) {
-    blocks.push(modelCatalogBlocksParagraph(session.query
+    const sourceCount = Array.isArray(session.models) ? session.models.length : 0;
+    const emptyMessage = session.query
       ? t('За цим запитом нічого не знайдено.', 'No models matched this search.')
-      : t('Постачальник не повернув список моделей. Спробуйте пошук або введіть ID вручну.', 'The provider returned no model list. Try searching or enter a model ID manually.')));
+      : sourceCount > 0
+        ? t(
+          'API повернув ' + sourceCount + ' моделей, але активні фільтри приховали їх усі. Змініть або скиньте фільтри.',
+          'The API returned ' + sourceCount + ' models, but the active filters excluded all of them. Change or reset the filters.'
+        )
+        : t('Постачальник справді повернув порожній список моделей. Спробуйте повторити запит або введіть ID вручну.', 'The provider returned an empty model list. Retry the request or enter a model ID manually.');
+    blocks.push(modelCatalogBlocksParagraph(emptyMessage));
   } else {
     for (let index = 0; index < popular.length; index += 2) {
       blocks.push(modelCatalogBlocksButtons(popular.slice(index, index + 2).map((model) => {
@@ -6809,8 +6818,15 @@ function modelCatalogHomeRich(session, user) {
       modelCatalogButton(t('Усі моделі', 'All models') + ' (' + models.length + ')', 'mc:all')
     ]));
   }
-  if (session.filters.free || session.filters.minContext || session.filters.image ||
-      session.filters.file || session.filters.audio || session.filters.reasoning || session.filters.tools) {
+  if (session.providerId === 'nvidia') {
+    blocks.push(modelCatalogBlocksParagraph(t(
+      'NVIDIA не передає статус Free Endpoint у /v1/models. Показано всі моделі; їхню безкоштовну доступність потрібно перевіряти в каталозі NVIDIA.',
+      'NVIDIA does not include Free Endpoint status in /v1/models. All models are shown; check NVIDIA’s catalogue to verify free availability.'
+    )));
+  }
+  if ((session.providerId !== 'nvidia' && session.filters.free) || session.filters.minContext ||
+      session.filters.image || session.filters.file || session.filters.audio ||
+      session.filters.reasoning || session.filters.tools) {
     blocks.push(modelCatalogBlocksParagraph(t('Фільтри активні. Знайдено моделей: ', 'Filters are active. Models found: ') + models.length + '.'));
   }
   blocks.push(modelCatalogBlocksButtons([modelCatalogButton('← ' + t('Налаштування', 'Settings'), 'tn:back')]));
@@ -6866,11 +6882,23 @@ function modelCatalogFiltersRich(session, user) {
     modelCatalogBlocksParagraph(t(
       'Можна ввімкнути кілька фільтрів одночасно. Невідомі характеристики не вважаються підтвердженими.',
       'You can enable multiple filters at once. Unknown capabilities are not treated as confirmed.'
-    )),
-    modelCatalogBlocksButtons([
+    ))
+  ];
+  if (session.providerId === 'nvidia') {
+    blocks.push(modelCatalogBlocksParagraph(t(
+      'Фільтр «Безкоштовні» недоступний: NVIDIA не повертає Free Endpoint у відповіді /v1/models.',
+      'The Free filter is unavailable because NVIDIA does not return Free Endpoint status from /v1/models.'
+    )));
+    blocks.push(modelCatalogBlocksButtons([
+      modelCatalogButton(tick(f.image) + t('Зображення', 'Images'), 'mc:toggle:image', f.image ? 'success' : undefined)
+    ]));
+  } else {
+    blocks.push(modelCatalogBlocksButtons([
       modelCatalogButton(tick(f.free) + t('Безкоштовні', 'Free'), 'mc:toggle:free', f.free ? 'success' : undefined),
       modelCatalogButton(tick(f.image) + t('Зображення', 'Images'), 'mc:toggle:image', f.image ? 'success' : undefined)
-    ]),
+    ]));
+  }
+  const remainingFilterBlocks = [
     modelCatalogBlocksButtons([
       modelCatalogButton(tick(f.file) + t('Файли', 'Files'), 'mc:toggle:file', f.file ? 'success' : undefined),
       modelCatalogButton(tick(f.audio) + t('Аудіо', 'Audio'), 'mc:toggle:audio', f.audio ? 'success' : undefined)
@@ -6904,6 +6932,7 @@ function modelCatalogFiltersRich(session, user) {
       modelCatalogButton(t('Налаштування', 'Settings'), 'tn:back')
     ])
   ];
+  blocks.push(...remainingFilterBlocks);
   return modelCatalogRich(blocks);
 }
 
@@ -7482,6 +7511,12 @@ async function handleModelCatalogCallback(query, user, data) {
     const toggleMatch = data.match(/^mc:toggle:(free|image|file|audio|reasoning|tools)$/);
     if (toggleMatch) {
       const key = toggleMatch[1];
+      if (key === 'free' && session.providerId === 'nvidia') {
+        session.filters.free = false;
+        saveModelCatalogState(user, session);
+        await editModelCatalogMessage(session, modelCatalogFiltersRich(session, user));
+        return true;
+      }
       session.filters[key] = !session.filters[key];
       session.page = 0;
       saveModelCatalogState(user, session);

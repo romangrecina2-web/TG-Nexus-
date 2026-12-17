@@ -1602,6 +1602,34 @@ test('Telegram model catalogue shows rich model buttons and saves the selected m
 });
 
 
+
+test('NVIDIA model catalogue shows returned models and explains that Free Endpoint status is unavailable', async () => {
+  const ctx = makeBot({
+    fetchImpl: async (url) => {
+      if (String(url).endsWith('/models')) {
+        return { ok: true, status: 200, json: async () => ({ data: [
+          { id: 'z-ai/glm-5.3-flash' },
+          { id: 'minimaxai/minimax-m3.1-flash' }
+        ] }) };
+      }
+      throw new Error('Unexpected URL: ' + url);
+    }
+  });
+  await ctx.bot.setApiKey(123456, 'valid-nvidia-key', 'https://integrate.api.nvidia.com/v1');
+  await ctx.bot.handleCallbackQuery(callbackQuery('tn:model'));
+  const home = ctx.editedRichMessages.at(-1).richMessage;
+  const homeButtons = home.blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
+  assert.ok(homeButtons.some((button) => button.callback_data === 'mc:model:0'));
+  assert.ok(homeButtons.some((button) => button.callback_data === 'mc:model:1'));
+  assert.ok(home.blocks.some((block) => block.type === 'paragraph' && /Free Endpoint/.test(block.text)));
+
+  await ctx.bot.handleCallbackQuery(callbackQuery('mc:filters'));
+  const filters = ctx.editedRichMessages.at(-1).richMessage;
+  const filterButtons = filters.blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
+  assert.equal(filterButtons.some((button) => button.callback_data === 'mc:toggle:free'), false);
+  assert.ok(filters.blocks.some((block) => block.type === 'paragraph' && /Free Endpoint/.test(block.text)));
+});
+
 test('/provider switches endpoint, retains the previous provider key, and clears the active key and model', async () => {
   const ctx = makeBot();
   const user = ctx.bot.store.getUser(123456);
