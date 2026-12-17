@@ -274,10 +274,10 @@
   function formatCommandCooldownTime(seconds, user) {
     const value = Math.max(1, Math.ceil(Number(seconds) || 1));
     if (user && user.language === 'en') return formatElapsedDuration(value, 'en');
-    if (value < 60) return value + ' сек.';
+    if (value < 60) return value + ' сек';
     const minutes = Math.floor(value / 60);
     const remainingSeconds = value % 60;
-    return minutes + ' мин.' + (remainingSeconds ? ' ' + remainingSeconds + ' сек.' : '');
+    return minutes + ' мин' + (remainingSeconds ? ' ' + remainingSeconds + ' сек' : '');
   }
 
   function userCommandCooldownMessage(user, command, remainingSeconds) {
