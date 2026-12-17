@@ -76,12 +76,31 @@ test('OpenRouter prices are displayed per million tokens', () => {
   assert.equal(catalog.formatPricePerMillion(null), 'Нет данных');
 });
 
-test('NVIDIA model-list entries are not assumed to be free without an explicit status', () => {
-  const unknown = catalog.normalizeModel({ id: 'z-ai/glm-5.3-flash', owned_by: 'z-ai' }, 'nvidia');
-  const explicitFree = catalog.normalizeModel({ id: 'nvidia/example-free', free_endpoint: true }, 'nvidia');
-  assert.equal(unknown.isFree, false);
-  assert.deepEqual(catalog.filterModels([unknown], { free: true }), []);
-  assert.equal(explicitFree.isFree, true);
+test('NVIDIA NGC Free Endpoint records are matched by publisher and model slug', () => {
+  const ids = catalog.extractNvidiaFreeEndpointIds({
+    resultTotal: 3,
+    results: [{ resources: [
+      { name: 'deepseek-v4.1-flash', labels: [
+        { key: 'general', values: ['Free Endpoint', 'Chat'], unresolvedValues: ['nim_type_preview', 'playgroundtype_chat'] },
+        { key: 'publisher', values: ['deepseek-ai'] }
+      ], attributes: [{ key: 'AVAILABLE', value: 'true' }] },
+      { name: 'mistral-large-retired', labels: [
+        { key: 'general', values: ['Free Endpoint', 'Chat'], unresolvedValues: ['nim_type_preview', 'playgroundtype_chat'] },
+        { key: 'publisher', values: ['mistralai'] }
+      ], attributes: [{ key: 'AVAILABLE', value: 'false' }] },
+      { name: 'partner-only', labels: [
+        { key: 'general', values: ['Partner Endpoint'], unresolvedValues: ['nim_type_upgrade_available'] },
+        { key: 'publisher', values: ['example'] }
+      ] },
+      { name: 'free-embedding', labels: [
+        { key: 'general', values: ['Free Endpoint', 'Embeddings'], unresolvedValues: ['nim_type_preview'] },
+        { key: 'publisher', values: ['example'] }
+      ] }
+    ] }]
+  });
+  assert.deepEqual(ids, ['deepseek-ai/deepseek-v4.1-flash']);
+  assert.equal(catalog.extractNvidiaFreeEndpointIds({ resultTotal: 1, results: [] }), null);
+  assert.equal(catalog.extractNvidiaFreeEndpointIds({ results: 'invalid' }), null);
 });
 
 test('unknown free status from providers other than NVIDIA and OpenRouter is not guessed', () => {

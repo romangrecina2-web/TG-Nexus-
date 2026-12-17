@@ -2,6 +2,42 @@ const MODEL_CATALOG_PAGE_SIZE = 8;
 const MODEL_CATALOG_SESSION_TTL = 5 * 60_000;
 const MODEL_CATALOG_SEARCH_TTL = 5 * 60_000;
 const MODEL_CATALOG_REQUEST_TIMEOUT_MS = 18_000;
+const NVIDIA_FREE_ENDPOINT_CACHE_TTL_MS = 10 * 60_000;
+const NVIDIA_FREE_ENDPOINT_REQUEST_TIMEOUT_MS = 8_000;
+let nvidiaFreeEndpointCache = null;
+
+function nvidiaFreeEndpointCatalogUrl() {
+  const query = {
+    query: '*', page: 0, pageSize: 100, scoredSize: 100,
+    filters: [{ field: 'label', value: 'nim_type_preview' }]
+  };
+  return 'https://api.ngc.nvidia.com/v2/search/catalog/resources/ENDPOINT?q=' +
+    encodeURIComponent(JSON.stringify(query));
+}
+
+async function fetchNvidiaFreeEndpointMetadata() {
+  const now = Date.now();
+  if (nvidiaFreeEndpointCache && nvidiaFreeEndpointCache.expiresAt > now) {
+    return { available: true, ids: new Set(nvidiaFreeEndpointCache.ids), stale: false, updatedAt: nvidiaFreeEndpointCache.updatedAt };
+  }
+  try {
+    const response = await fetchImpl(nvidiaFreeEndpointCatalogUrl(), {
+      method: 'GET', headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(NVIDIA_FREE_ENDPOINT_REQUEST_TIMEOUT_MS)
+    });
+    if (!response || !response.ok) throw new Error('NVIDIA NGC HTTP ' + (response && response.status || 502));
+    const ids = MODEL_CATALOG.extractNvidiaFreeEndpointIds(await response.json());
+    if (!ids) throw new Error('Unsupported NVIDIA NGC response shape.');
+    nvidiaFreeEndpointCache = { ids, updatedAt: Date.now(), expiresAt: Date.now() + NVIDIA_FREE_ENDPOINT_CACHE_TTL_MS };
+    return { available: true, ids: new Set(ids), stale: false, updatedAt: nvidiaFreeEndpointCache.updatedAt };
+  } catch {
+    if (nvidiaFreeEndpointCache) {
+      return { available: true, ids: new Set(nvidiaFreeEndpointCache.ids), stale: true, updatedAt: nvidiaFreeEndpointCache.updatedAt };
+    }
+    return { available: false, ids: new Set(), stale: false, updatedAt: null };
+  }
+}
+
 const modelCatalogSessions = new Map();
 const pendingModelCatalogSearches = new Map();
 
@@ -148,10 +184,16 @@ async function restoreModelCatalogSession(user, message, userId = user.id, optio
   const filters = normalizeSavedModelCatalogFilters(saved.filters);
   const manualOnly = saved.manualOnly === true || profile.modelsEndpoint === false;
   let models = [];
+  let freeMetadataAvailable = false;
+  let freeMetadataStale = false;
+  let freeMetadataUpdatedAt = null;
   const skipFetch = options && options.skipFetch === true;
   if (!manualOnly && !skipFetch) {
     const result = await fetchModelCatalogForUser(user, String(saved.query || '').slice(0, 100), filters.sort);
     models = result.models;
+    freeMetadataAvailable = result.freeMetadataAvailable === true;
+    freeMetadataStale = result.freeMetadataStale === true;
+    freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
   }
   const session = {
     providerId: profile.id,
@@ -160,6 +202,9 @@ async function restoreModelCatalogSession(user, message, userId = user.id, optio
     messageId,
     models,
     visibleModels: [],
+    freeMetadataAvailable,
+    freeMetadataStale,
+    freeMetadataUpdatedAt,
     query: String(saved.query || '').slice(0, 100),
     page: Math.max(0, Math.min(999, Math.round(Number(saved.page) || 0))),
     filters,
@@ -181,11 +226,10 @@ async function restoreModelCatalogSession(user, message, userId = user.id, optio
 
 function prepareModelCatalogView(session) {
   const source = Array.isArray(session.models) ? session.models : [];
+  if (session.providerId === 'nvidia' && session.freeMetadataAvailable !== true) session.filters.free = false;
   const filtered = MODEL_CATALOG.filterModels(source, {
     query: session.query,
-    // NVIDIA /v1/models does not publish Free Endpoint availability.
-    // Keep its catalogue visible rather than falsely classifying every model.
-    free: session.providerId === 'nvidia' ? false : session.filters.free,
+    free: session.filters.free,
     minContext: session.filters.minContext,
     image: session.filters.image,
     file: session.filters.file,
@@ -268,12 +312,20 @@ function modelCatalogHomeRich(session, user) {
     ]));
   }
   if (session.providerId === 'nvidia') {
-    blocks.push(modelCatalogBlocksParagraph(t(
-      'NVIDIA не передає статус Free Endpoint у /v1/models. Показано всі моделі; їхню безкоштовну доступність потрібно перевіряти в каталозі NVIDIA.',
-      'NVIDIA does not include Free Endpoint status in /v1/models. All models are shown; check NVIDIA’s catalogue to verify free availability.'
-    )));
+    if (session.freeMetadataAvailable) {
+      const freeCount = session.models.filter((model) => model && model.isFree === true).length;
+      blocks.push(modelCatalogBlocksParagraph(t(
+        'Free Endpoint: ' + freeCount + ' моделей · джерело: NVIDIA NGC' + (session.freeMetadataStale ? ' · використано кешовані дані' : ''),
+        'Free Endpoint: ' + freeCount + ' models · source: NVIDIA NGC' + (session.freeMetadataStale ? ' · using cached data' : '')
+      )));
+    } else {
+      blocks.push(modelCatalogBlocksParagraph(t(
+        'Не вдалося отримати позначки Free Endpoint із NVIDIA NGC. Список моделей доступний, але фільтр тимчасово вимкнений.',
+        'Could not retrieve Free Endpoint labels from NVIDIA NGC. Models are listed, but the filter is temporarily unavailable.'
+      )));
+    }
   }
-  if ((session.providerId !== 'nvidia' && session.filters.free) || session.filters.minContext ||
+  if (session.filters.free || session.filters.minContext ||
       session.filters.image || session.filters.file || session.filters.audio ||
       session.filters.reasoning || session.filters.tools) {
     blocks.push(modelCatalogBlocksParagraph(t('Фільтри активні. Знайдено моделей: ', 'Filters are active. Models found: ') + models.length + '.'));
@@ -333,10 +385,10 @@ function modelCatalogFiltersRich(session, user) {
       'You can enable multiple filters at once. Unknown capabilities are not treated as confirmed.'
     ))
   ];
-  if (session.providerId === 'nvidia') {
+  if (session.providerId === 'nvidia' && session.freeMetadataAvailable !== true) {
     blocks.push(modelCatalogBlocksParagraph(t(
-      'Фільтр «Безкоштовні» недоступний: NVIDIA не повертає Free Endpoint у відповіді /v1/models.',
-      'The Free filter is unavailable because NVIDIA does not return Free Endpoint status from /v1/models.'
+      'Не вдалося отримати позначки Free Endpoint із NVIDIA NGC. Повторіть відкриття каталогу пізніше.',
+      'Could not retrieve Free Endpoint labels from NVIDIA NGC. Reopen the catalogue later to retry.'
     )));
     blocks.push(modelCatalogBlocksButtons([
       modelCatalogButton(tick(f.image) + t('Зображення', 'Images'), 'mc:toggle:image', f.image ? 'success' : undefined)
@@ -346,6 +398,12 @@ function modelCatalogFiltersRich(session, user) {
       modelCatalogButton(tick(f.free) + t('Безкоштовні', 'Free'), 'mc:toggle:free', f.free ? 'success' : undefined),
       modelCatalogButton(tick(f.image) + t('Зображення', 'Images'), 'mc:toggle:image', f.image ? 'success' : undefined)
     ]));
+    if (session.providerId === 'nvidia' && session.freeMetadataStale) {
+      blocks.push(modelCatalogBlocksParagraph(t(
+        'NVIDIA NGC временно недоступен: используются последние сохранённые данные.',
+        'NVIDIA NGC is temporarily unavailable; using the last cached catalogue.'
+      )));
+    }
   }
   const remainingFilterBlocks = [
     modelCatalogBlocksButtons([
@@ -454,11 +512,14 @@ async function fetchModelCatalogForUser(user, query = '', sort = 'popular') {
   })[sort] || 'most-popular';
   const options = profile.id === 'openrouter' ? { query, sort: openRouterSort } : {};
   const request = PROVIDER_ADAPTERS.modelsRequest(profile, user.apiKey, false, options);
-  const response = await fetchImpl(request.url, {
-    method: 'GET',
-    headers: request.headers,
-    signal: AbortSignal.timeout(MODEL_CATALOG_REQUEST_TIMEOUT_MS)
-  });
+  const nvidiaMetadataPromise = profile.id === 'nvidia' ? fetchNvidiaFreeEndpointMetadata() : Promise.resolve(null);
+  const [response, nvidiaMetadata] = await Promise.all([
+    fetchImpl(request.url, {
+      method: 'GET', headers: request.headers,
+      signal: AbortSignal.timeout(MODEL_CATALOG_REQUEST_TIMEOUT_MS)
+    }),
+    nvidiaMetadataPromise
+  ]);
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(providerErrorSummary(response.status, extractProviderErrorMessage(payload)));
@@ -469,15 +530,24 @@ async function fetchModelCatalogForUser(user, query = '', sort = 'popular') {
   const models = records.slice(0, 5_000)
     .map((raw) => MODEL_CATALOG.normalizeModel(raw, profile.id))
     .filter(Boolean);
+  if (profile.id === 'nvidia' && nvidiaMetadata && nvidiaMetadata.available) {
+    for (const model of models) model.isFree = nvidiaMetadata.ids.has(model.id.toLowerCase());
+  }
+  const freeMetadata = profile.id === 'nvidia' && nvidiaMetadata ? {
+    freeMetadataAvailable: nvidiaMetadata.available === true,
+    freeMetadataStale: nvidiaMetadata.stale === true,
+    freeMetadataUpdatedAt: nvidiaMetadata.updatedAt || null
+  } : {};
   if (query && profile.id !== 'openrouter') {
     const needle = query.toLocaleLowerCase();
     return {
       profile,
       models: models.filter((model) =>
-        (model.id + ' ' + model.name + ' ' + model.description).toLocaleLowerCase().includes(needle))
+        (model.id + ' ' + model.name + ' ' + model.description).toLocaleLowerCase().includes(needle)),
+      ...freeMetadata
     };
   }
-  return { profile, models };
+  return { profile, models, ...freeMetadata };
 }
 
 async function fetchModelDetailsForUser(user, selectedModel, fallbackRecord) {
@@ -513,7 +583,7 @@ async function fetchModelDetailsForUser(user, selectedModel, fallbackRecord) {
   return fallbackRecord || MODEL_CATALOG.normalizeModel({ id: selectedModel }, profile.id);
 }
 
-function newModelCatalogSession(user, chatId, messageId, models, query = '') {
+function newModelCatalogSession(user, chatId, messageId, models, query = '', metadata = {}) {
   const profile = providerProfile(user, user.apiBaseUrl || apiBaseUrl);
   const session = {
     providerId: profile.id,
@@ -522,6 +592,9 @@ function newModelCatalogSession(user, chatId, messageId, models, query = '') {
     messageId,
     models: Array.isArray(models) ? models : [],
     visibleModels: [],
+    freeMetadataAvailable: metadata.freeMetadataAvailable === true,
+    freeMetadataStale: metadata.freeMetadataStale === true,
+    freeMetadataUpdatedAt: metadata.freeMetadataUpdatedAt || null,
     query: String(query || '').slice(0, 100),
     page: 0,
     filters: {
@@ -612,7 +685,7 @@ async function openModelCatalog(query, user) {
     await editTelegramMessage(message.chat.id, message.message_id, t('Отримую каталог від ', 'Getting catalogue from ') + currentProviderName(user) + '…',
       { inline_keyboard: [] });
     const result = await fetchModelCatalogForUser(user, '');
-    const session = newModelCatalogSession(user, message.chat.id, Number(message.message_id), result.models, '');
+    const session = newModelCatalogSession(user, message.chat.id, Number(message.message_id), result.models, '', result);
     saveModelCatalogState(user, session);
     await editModelCatalogMessage(session, modelCatalogHomeRich(session, user));
     return true;
@@ -823,6 +896,9 @@ async function handlePendingModelCatalogReply(message, user, text) {
     }
 
     session.models = result.models;
+    session.freeMetadataAvailable = result.freeMetadataAvailable === true;
+    session.freeMetadataStale = result.freeMetadataStale === true;
+    session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
     session.query = '';
     session.page = 0;
     session.selected = null;
@@ -878,6 +954,9 @@ async function handlePendingModelCatalogReply(message, user, text) {
   try {
     const result = await fetchModelCatalogForUser(user, query, session.filters.sort);
     session.models = result.models;
+    session.freeMetadataAvailable = result.freeMetadataAvailable === true;
+    session.freeMetadataStale = result.freeMetadataStale === true;
+    session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
     session.query = query;
     session.page = 0;
     session.selected = null;
@@ -937,6 +1016,9 @@ async function handleModelCatalogCallback(query, user, data) {
         session.query = '';
         const result = await fetchModelCatalogForUser(user, '', session.filters.sort);
         session.models = result.models;
+        session.freeMetadataAvailable = result.freeMetadataAvailable === true;
+        session.freeMetadataStale = result.freeMetadataStale === true;
+        session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
       }
       session.page = 0;
       saveModelCatalogState(user, session);
@@ -960,7 +1042,7 @@ async function handleModelCatalogCallback(query, user, data) {
     const toggleMatch = data.match(/^mc:toggle:(free|image|file|audio|reasoning|tools)$/);
     if (toggleMatch) {
       const key = toggleMatch[1];
-      if (key === 'free' && session.providerId === 'nvidia') {
+      if (key === 'free' && session.providerId === 'nvidia' && session.freeMetadataAvailable !== true) {
         session.filters.free = false;
         saveModelCatalogState(user, session);
         await editModelCatalogMessage(session, modelCatalogFiltersRich(session, user));
@@ -992,6 +1074,9 @@ async function handleModelCatalogCallback(query, user, data) {
         ]));
         const result = await fetchModelCatalogForUser(user, session.query, session.filters.sort);
         session.models = result.models;
+        session.freeMetadataAvailable = result.freeMetadataAvailable === true;
+        session.freeMetadataStale = result.freeMetadataStale === true;
+        session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
       }
       prepareModelCatalogView(session);
       saveModelCatalogState(user, session);
@@ -1006,6 +1091,9 @@ async function handleModelCatalogCallback(query, user, data) {
       session.page = 0;
       const result = await fetchModelCatalogForUser(user, session.query, 'popular');
       session.models = result.models;
+      session.freeMetadataAvailable = result.freeMetadataAvailable === true;
+      session.freeMetadataStale = result.freeMetadataStale === true;
+      session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
       prepareModelCatalogView(session);
       saveModelCatalogState(user, session);
       await editModelCatalogMessage(session, modelCatalogFiltersRich(session, user));
