@@ -3793,7 +3793,7 @@ const pendingAdminInput = new Map();
     if (value < 60) return value + ' сек';
     const minutes = Math.floor(value / 60);
     const remainingSeconds = value % 60;
-    return minutes + ' мин' + (remainingSeconds ? ' ' + remainingSeconds + ' сек' : '');
+    return minutes + ' хв' + (remainingSeconds ? ' ' + remainingSeconds + ' сек' : '');
   }
 
   function userCommandCooldownMessage(user, command, remainingSeconds) {
