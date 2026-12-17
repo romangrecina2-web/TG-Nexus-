@@ -746,6 +746,12 @@
   }
 
   async function handleTestCommand(message, user) {
+    const cooldown = beginUserCommandCooldown(user, 'test');
+    if (!cooldown.allowed) {
+      await sendText(message.chat.id,
+        userCommandCooldownMessage(user, 'test', cooldown.remainingSeconds));
+      return;
+    }
     if (!checkRateLimit(message.from.id)) {
       await sendText(message.chat.id, 'Слишком много запросов. Подождите минуту и повторите.');
       return;
