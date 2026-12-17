@@ -437,6 +437,12 @@
       if (command === 'mypro') { await sendProStatus(chatId, message.from.id); return true; }
       if (command === 'promocode') {
         if (!parsed.args) { await sendText(chatId, 'Использование: /promocode CODE'); return true; }
+        const cooldown = beginUserCommandCooldown(user, 'promocode');
+        if (!cooldown.allowed) {
+          await sendText(chatId,
+            userCommandCooldownMessage(user, 'promocode', cooldown.remainingSeconds));
+          return true;
+        }
         const result = store.redeemPromoCode(parsed.args, message.from.id);
         const response = {
           not_found: 'Промокод не найден.', disabled: 'Промокод отключён.',
