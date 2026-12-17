@@ -276,6 +276,37 @@ test('/KEY deletes the credential message and stores the key without pretending 
   assert.equal(stored.includes('sk-valid-key'), false);
 });
 
+test('/key allows one change every 30 seconds per user and keeps the limit after restart', async () => {
+  const ctx = makeBot();
+  await ctx.bot.handleMessage(message('/key first-valid-key', 123456, 901));
+
+  const restarted = makeBot({ dir: ctx.dir });
+  await restarted.bot.handleMessage(message('/key second-valid-key', 123456, 902));
+
+  assert.equal(restarted.bot.store.getUser(123456).apiKey, 'first-valid-key');
+  assert.match(restarted.sent.at(-1).text, /Змінювати API-ключ можна.*30 сек\./);
+
+  await restarted.bot.handleMessage(message('/key another-users-key', 654321, 903));
+  assert.equal(restarted.bot.store.getUser(654321).apiKey, 'another-users-key');
+});
+
+test('/test is limited to once per minute per user and survives restart', async () => {
+  const ctx = makeBot({ answer: 'TEST_OK' });
+  const user = ctx.bot.store.getUser(123456);
+  user.apiKey = 'valid-test-key';
+  user.model = 'test/model-a';
+  user.modelExplicit = true;
+  ctx.bot.store.save();
+
+  await ctx.bot.handleMessage(message('/test', 123456, 911));
+  assert.equal(ctx.providerCalls.length, 1);
+
+  const restarted = makeBot({ dir: ctx.dir });
+  await restarted.bot.handleMessage(message('/test', 123456, 912));
+  assert.equal(restarted.providerCalls.length, 0);
+  assert.match(restarted.sent.at(-1).text, /Перевірку підключення можна запускати раз на хвилину.*1 хв\./);
+});
+
 test('/test performs a real completion request and reports upstream authentication failures', async () => {
   const ctx = makeBot({
     fetchImpl: async (url, request) => {
@@ -2561,6 +2592,24 @@ test('admin refund returns Stars, revokes the purchased days, and is idempotent'
   assert.equal(apiCalls.length, 1, 'a completed refund must not be sent to Telegram twice');
 });
 
+test('/promocode limits failed guesses for one minute per user', async () => {
+  const ctx = makeBot();
+  const firstUser = 770101;
+  const secondUser = 770102;
+  assert.equal(ctx.bot.store.createPromoCode('READY60', {
+    days: 5, maxUses: 1, createdBy: 1
+  }).ok, true);
+
+  await ctx.bot.handleMessage(message('/promocode WRONGCODE', firstUser, 9925));
+  await ctx.bot.handleMessage(message('/promocode READY60', firstUser, 9926));
+  assert.match(ctx.sent.at(-1).text, /Забагато спроб активації промокоду.*1 хв\./);
+  assert.equal(ctx.bot.store.listPromoCodes()[0].uses, 0);
+
+  await ctx.bot.handleMessage(message('/promocode READY60', secondUser, 9927));
+  assert.equal(ctx.bot.store.listPromoCodes()[0].uses, 1);
+  assert.equal(ctx.bot.getProStatus(secondUser).active, true);
+});
+
 test('promo codes grant days once per user and respect the global usage limit', async () => {
   const ctx = makeBot();
   const firstUser = 770003;
@@ -2720,6 +2769,10 @@ test('/test distinguishes OpenRouter free-model quota and reads X-RateLimit-Rese
   assert.equal(requestCount, 1);
   assert.match(ctx.sent.at(-1).text, /OpenRouter достиг минутного лимита запросов к бесплатным моделям/i);
   assert.match(ctx.sent.at(-1).text, /2 мин\./);
+
+  const cooldownUser = ctx.bot.store.getUser(userId);
+  cooldownUser.commandCooldowns.test = Date.now() - 1;
+  ctx.bot.store.save();
 
   await ctx.bot.handleMessage(message('/test', userId, 10004));
   assert.equal(requestCount, 1, 'the provider test must respect the recorded cooldown');
