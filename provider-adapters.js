@@ -858,7 +858,7 @@
     const records = [];
     const seen = new Set();
     for (const raw of source) {
-      const rawId = typeof raw === 'string' ? raw : raw && (raw.id || raw.name || raw.model);
+      const rawId = typeof raw === 'string' ? raw : raw && (raw.id || raw.name || raw.model || (profile && profile.id === 'nararouter' ? raw.alias : ''));
       if (typeof rawId !== 'string' || !rawId.trim()) continue;
       if (profile && profile.id === 'gemini' && raw && typeof raw === 'object' &&
           Array.isArray(raw.supportedGenerationMethods) &&

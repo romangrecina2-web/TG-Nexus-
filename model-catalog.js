@@ -52,7 +52,7 @@ function extractNvidiaFreeEndpointIds(payload) {
 function normalizeModel(raw, providerId = 'custom') {
   const item = typeof raw === 'string' ? { id: raw } :
     (raw && typeof raw === 'object' ? raw : {});
-  const id = String(item.id || item.name || item.model || '').trim().replace(/^models\//, '');
+  const id = String(item.id || item.name || item.model || (providerId === 'nararouter' ? item.alias : '') || '').trim().replace(/^models\//, '');
   if (!id || id.length > 256) return null;
 
   const architecture = item.architecture && typeof item.architecture === 'object'
@@ -61,14 +61,13 @@ function normalizeModel(raw, providerId = 'custom') {
     ? item.top_provider : {};
   const pricing = item.pricing && typeof item.pricing === 'object' ? item.pricing : {};
   const supportedParameters = cleanList(item.supported_parameters || item.supportedParameters);
-  const inputModalities = cleanList(architecture.input_modalities || item.input_modalities || item.inputModalities);
+  const inputModalities = providerId === 'nararouter' ? cleanList(['text', ...(item.supports_vision === true ? ['image'] : []), ...(item.supports_pdf_input === true ? ['file'] : []), ...(item.supports_audio_input === true ? ['audio'] : []), ...(item.supports_video_input === true ? ['video'] : [])]) : cleanList(architecture.input_modalities || item.input_modalities || item.inputModalities);
   const outputModalities = cleanList(architecture.output_modalities || item.output_modalities || item.outputModalities);
   // OpenRouter documents pricing.prompt and pricing.completion in USD per token.
   // Other providers use different or undocumented catalogue fields, so do not assume their units.
   const promptPrice = providerId === 'openrouter' ? numberOrNull(pricing.prompt) : null;
   const completionPrice = providerId === 'openrouter' ? numberOrNull(pricing.completion) : null;
-  const contextLength = numberOrNull(item.context_length ?? item.contextLength ??
-    item.inputTokenLimit ?? item.max_input_tokens ?? item.maxInputTokens);
+  const contextLength = numberOrNull((providerId === 'nararouter' ? item.max_context_tokens : null) ?? item.context_length ?? item.contextLength ?? item.inputTokenLimit ?? item.max_input_tokens ?? item.maxInputTokens);
   const maxOutputTokens = numberOrNull(topProvider.max_completion_tokens ??
     item.max_completion_tokens ?? item.max_output_tokens ?? item.outputTokenLimit ?? item.maxOutputTokens);
   const throughput = numberOrNull(item.throughput ?? item.tokens_per_second ??
@@ -80,12 +79,14 @@ function normalizeModel(raw, providerId = 'custom') {
     supportedParameters.some((value) => value.includes('reasoning'));
   const supportsTools = supportedParameters.some((value) =>
     ['tools', 'tool_choice', 'function_call', 'functions'].includes(value));
-  // OpenRouter exposes per-token prices. Other providers, including NVIDIA,
-  // may omit pricing and Free Endpoint metadata from their model-list endpoint.
-  // Only mark a model free when the provider gives an explicit positive signal.
-  const isFree = providerId === 'openrouter'
-    ? promptPrice === 0 && completionPrice === 0
-    : item.is_free === true || item.isFree === true || item.free_endpoint === true;
+  // NaraRouter's explicit is_free flag is authoritative; missing data remains unknown.
+  const isFree = providerId === 'openrouter' ? promptPrice === 0 && completionPrice === 0
+    : providerId === 'nararouter' ? (typeof item.is_free === 'boolean' ? item.is_free : null)
+      : item.is_free === true || item.isFree === true || item.free_endpoint === true;
+  const inputCreditPer1k = providerId === 'nararouter' ? numberOrNull(item.input_credit_per_1k) : null;
+  const outputCreditPer1k = providerId === 'nararouter' ? numberOrNull(item.output_credit_per_1k) : null;
+  const cacheReadCreditPer1k = providerId === 'nararouter' ? numberOrNull(item.cache_read_credit_per_1k) : null;
+  const priceSortValue = providerId === 'nararouter' && inputCreditPer1k !== null && outputCreditPer1k !== null ? inputCreditPer1k + outputCreditPer1k : null;
 
   return {
     id,
@@ -96,6 +97,10 @@ function normalizeModel(raw, providerId = 'custom') {
     maxOutputTokens,
     promptPrice,
     completionPrice,
+    inputCreditPer1k,
+    outputCreditPer1k,
+    cacheReadCreditPer1k,
+    priceSortValue,
     inputModalities,
     outputModalities,
     supportedParameters,
@@ -141,10 +146,8 @@ function sortModels(models, sort = 'popular') {
   if (sort === 'speed') return list.sort((a, b) => knownLast(a, b, 'throughput', -1));
   if (sort === 'price') {
     return list.sort((a, b) => {
-      const aPrice = Number.isFinite(a.promptPrice) && Number.isFinite(a.completionPrice)
-        ? a.promptPrice + a.completionPrice : null;
-      const bPrice = Number.isFinite(b.promptPrice) && Number.isFinite(b.completionPrice)
-        ? b.promptPrice + b.completionPrice : null;
+      const aPrice = Number.isFinite(a.priceSortValue) ? a.priceSortValue : Number.isFinite(a.promptPrice) && Number.isFinite(a.completionPrice) ? a.promptPrice + a.completionPrice : null;
+      const bPrice = Number.isFinite(b.priceSortValue) ? b.priceSortValue : Number.isFinite(b.promptPrice) && Number.isFinite(b.completionPrice) ? b.promptPrice + b.completionPrice : null;
       if (aPrice === null && bPrice === null) return 0;
       if (aPrice === null) return 1;
       if (bPrice === null) return -1;
@@ -163,10 +166,7 @@ function formatPricePerMillion(value) {
   if (!Number.isFinite(value)) return 'Нет данных';
   const scaled = value * 1_000_000;
   if (scaled === 0) return '$0';
-  if (scaled < 0.01) return '$' + scaled.toFixed(5);
-  if (scaled < 1) return '$' + scaled.toFixed(3);
-  return '$' + scaled.toFixed(2);
-}
+  if (scaled < 0.01) return '
 
 function getTags(model) {
   const tags = [];
@@ -188,4 +188,97 @@ module.exports = {
   getTags,
   normalizeModel,
   sortModels
+};
+ + scaled.toFixed(5);
+  if (scaled < 1) return '
+
+function getTags(model) {
+  const tags = [];
+  if (model.isFree === true) tags.push('Бесплатная');
+  if (Number.isFinite(model.contextLength) && model.contextLength >= 100_000) tags.push('Глубокий контекст');
+  if (model.supportsReasoning) tags.push('Рассуждения');
+  if (model.inputModalities.includes('image')) tags.push('Изображения');
+  if (model.inputModalities.includes('file')) tags.push('Файлы');
+  if (model.inputModalities.includes('audio')) tags.push('Аудио');
+  if (model.supportsTools) tags.push('Инструменты');
+  return tags;
+}
+
+module.exports = {
+  extractNvidiaFreeEndpointIds,
+  filterModels,
+  formatPricePerMillion,
+  formatTokens,
+  getTags,
+  normalizeModel,
+  sortModels
+};
+ + scaled.toFixed(3);
+  return '
+
+function getTags(model) {
+  const tags = [];
+  if (model.isFree === true) tags.push('Бесплатная');
+  if (Number.isFinite(model.contextLength) && model.contextLength >= 100_000) tags.push('Глубокий контекст');
+  if (model.supportsReasoning) tags.push('Рассуждения');
+  if (model.inputModalities.includes('image')) tags.push('Изображения');
+  if (model.inputModalities.includes('file')) tags.push('Файлы');
+  if (model.inputModalities.includes('audio')) tags.push('Аудио');
+  if (model.supportsTools) tags.push('Инструменты');
+  return tags;
+}
+
+module.exports = {
+  extractNvidiaFreeEndpointIds,
+  filterModels,
+  formatPricePerMillion,
+  formatTokens,
+  getTags,
+  normalizeModel,
+  sortModels
+};
+ + scaled.toFixed(2);
+}
+
+function formatNaraPricePerMillion(valuePer1k) {
+  if (!Number.isFinite(valuePer1k)) return 'Нет данных';
+  return 'Rp ' + Math.round(valuePer1k * 1000).toLocaleString('ru-RU');
+}
+
+function mergeNaraRouterPricing(authorizedRecords, pricingRecords) {
+  const byAlias = new Map();
+  for (const item of Array.isArray(pricingRecords) ? pricingRecords : []) {
+    if (!item || typeof item !== 'object') continue;
+    const alias = String(item.alias || item.id || '').trim().toLowerCase();
+    if (alias && !byAlias.has(alias)) byAlias.set(alias, item);
+  }
+  // Authenticated /v1/models is the allow-list; public pricing only enriches it.
+  return (Array.isArray(authorizedRecords) ? authorizedRecords : []).flatMap((record) => {
+    if (!record || typeof record !== 'object') return [];
+    const id = String(record.id || record.alias || record.name || record.model || '').trim();
+    if (!id || id.length > 256) return [];
+    const pricing = byAlias.get(id.toLowerCase());
+    const merged = pricing ? { ...pricing, ...record } : { ...record };
+    merged.id = id;
+    merged.name = String(record.name || record.display_name || (pricing && (pricing.display_name || pricing.name)) || id).trim();
+    return [merged];
+  });
+}
+
+function getTags(model) {
+  const tags = [];
+  if (model.isFree === true) tags.push('Бесплатная');
+  if (Number.isFinite(model.contextLength) && model.contextLength >= 100_000) tags.push('Глубокий контекст');
+  if (model.supportsReasoning) tags.push('Рассуждения');
+  if (model.inputModalities.includes('image')) tags.push('Изображения');
+  if (model.inputModalities.includes('file')) tags.push('Файлы');
+  if (model.inputModalities.includes('audio')) tags.push('Аудио');
+  if (model.supportsTools) tags.push('Инструменты');
+  return tags;
+}
+
+module.exports = {
+  extractNvidiaFreeEndpointIds, filterModels, formatNaraPricePerMillion,
+  formatPricePerMillion, mergeNaraRouterPricing, formatTokens, getTags,
+  normalizeModel, sortModels
 };

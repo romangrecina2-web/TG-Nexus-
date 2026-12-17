@@ -4,7 +4,10 @@ const MODEL_CATALOG_SEARCH_TTL = 5 * 60_000;
 const MODEL_CATALOG_REQUEST_TIMEOUT_MS = 18_000;
 const NVIDIA_FREE_ENDPOINT_CACHE_TTL_MS = 10 * 60_000;
 const NVIDIA_FREE_ENDPOINT_REQUEST_TIMEOUT_MS = 8_000;
+const NARAROUTER_PRICING_CACHE_TTL_MS = 5 * 60_000;
+const NARAROUTER_PRICING_REQUEST_TIMEOUT_MS = 7_000;
 let nvidiaFreeEndpointCache = null;
+let naraRouterPricingCache = null;
 
 function nvidiaFreeEndpointCatalogUrl() {
   const query = {
@@ -38,6 +41,29 @@ async function fetchNvidiaFreeEndpointMetadata() {
   }
 }
 
+async function fetchNaraRouterPricingMetadata(profile) {
+  const now=Date.now();
+  if(naraRouterPricingCache&&naraRouterPricingCache.expiresAt>now)return{available:true,records:naraRouterPricingCache.records.map(x=>({...x})),stale:false,updatedAt:naraRouterPricingCache.updatedAt};
+  try{
+    const base=new URL(profile&&profile.url),url=new URL(String(profile&&profile.pricingPath||'/api/pricing'),base.origin);
+    if(url.origin!==base.origin||url.protocol!=='https:')throw Error('Nara pricing URL outside provider origin');
+    const response=await fetchImpl(url.toString(),{method:'GET',headers:{accept:'application/json'},signal:AbortSignal.timeout(NARAROUTER_PRICING_REQUEST_TIMEOUT_MS)});
+    if(!response||!response.ok)throw Error('Nara pricing HTTP '+(response&&response.status||502));
+    const payload=await response.json();if(!payload||!Array.isArray(payload.data))throw Error('Unsupported Nara pricing response');
+    const records=payload.data.filter(x=>x&&typeof x==='object'&&typeof x.alias==='string'&&x.alias.trim()).slice(0,5000).map(x=>({...x}));
+    naraRouterPricingCache={records,updatedAt:Date.now(),expiresAt:Date.now()+NARAROUTER_PRICING_CACHE_TTL_MS};
+    return{available:true,records:records.map(x=>({...x})),stale:false,updatedAt:naraRouterPricingCache.updatedAt};
+  }catch{
+    if(naraRouterPricingCache)return{available:true,records:naraRouterPricingCache.records.map(x=>({...x})),stale:true,updatedAt:naraRouterPricingCache.updatedAt};
+    return{available:false,records:[],stale:false,updatedAt:null};
+  }
+}
+function applyModelCatalogMetadata(session,result={}) {
+  if(!session||typeof session!=='object')return;
+  session.freeMetadataAvailable=result.freeMetadataAvailable===true;session.freeMetadataStale=result.freeMetadataStale===true;session.freeMetadataUpdatedAt=result.freeMetadataUpdatedAt||null;
+  session.naraPricingAvailable=result.naraPricingAvailable===true;session.naraPricingStale=result.naraPricingStale===true;session.naraPricingUpdatedAt=result.naraPricingUpdatedAt||null;
+}
+
 const modelCatalogSessions = new Map();
 const pendingModelCatalogSearches = new Map();
 
@@ -49,6 +75,7 @@ function looksLikeApiKey(value) {
   const candidate = String(value || '').trim();
   if (!candidate || candidate.length > 2_048 || /\s/.test(candidate)) return false;
   return [
+    /^sk-nry-[a-z0-9_-]{16,}$/i,
     /^sk-(?:or-v1-|ant-api\d+-|proj-)?[a-z0-9_-]{12,}$/i,
     /^gsk_[a-z0-9_-]{16,}$/i,
     /^AIza[a-z0-9_-]{20,}$/i,
@@ -61,6 +88,7 @@ function looksLikeApiKey(value) {
 
 function identifyApiKeyProviderId(value) {
   const candidate = String(value || '').trim();
+  if (/^sk-nry-/i.test(candidate)) return 'nararouter';
   if (/^sk-or-v1-/i.test(candidate)) return 'openrouter';
   if (/^(?:AQ\.|AIza)/i.test(candidate)) return 'gemini';
   if (/^sk-ant-api\d+-/i.test(candidate)) return 'anthropic';
@@ -187,6 +215,9 @@ async function restoreModelCatalogSession(user, message, userId = user.id, optio
   let freeMetadataAvailable = false;
   let freeMetadataStale = false;
   let freeMetadataUpdatedAt = null;
+  let naraPricingAvailable = false;
+  let naraPricingStale = false;
+  let naraPricingUpdatedAt = null;
   const skipFetch = options && options.skipFetch === true;
   if (!manualOnly && !skipFetch) {
     const result = await fetchModelCatalogForUser(user, String(saved.query || '').slice(0, 100), filters.sort);
@@ -194,6 +225,9 @@ async function restoreModelCatalogSession(user, message, userId = user.id, optio
     freeMetadataAvailable = result.freeMetadataAvailable === true;
     freeMetadataStale = result.freeMetadataStale === true;
     freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
+    naraPricingAvailable = result.naraPricingAvailable === true;
+    naraPricingStale = result.naraPricingStale === true;
+    naraPricingUpdatedAt = result.naraPricingUpdatedAt || null;
   }
   const session = {
     providerId: profile.id,
@@ -205,6 +239,9 @@ async function restoreModelCatalogSession(user, message, userId = user.id, optio
     freeMetadataAvailable,
     freeMetadataStale,
     freeMetadataUpdatedAt,
+    naraPricingAvailable,
+    naraPricingStale,
+    naraPricingUpdatedAt,
     query: String(saved.query || '').slice(0, 100),
     page: Math.max(0, Math.min(999, Math.round(Number(saved.page) || 0))),
     filters,
@@ -226,7 +263,7 @@ async function restoreModelCatalogSession(user, message, userId = user.id, optio
 
 function prepareModelCatalogView(session) {
   const source = Array.isArray(session.models) ? session.models : [];
-  if (session.providerId === 'nvidia' && session.freeMetadataAvailable !== true) session.filters.free = false;
+  if ((session.providerId === 'nvidia' && session.freeMetadataAvailable !== true) || (session.providerId === 'nararouter' && session.naraPricingAvailable !== true)) session.filters.free = false;
   const filtered = MODEL_CATALOG.filterModels(source, {
     query: session.query,
     free: session.filters.free,
@@ -325,6 +362,10 @@ function modelCatalogHomeRich(session, user) {
       )));
     }
   }
+  if(session.providerId==='nararouter'){
+    if(session.naraPricingAvailable){const count=session.models.filter(x=>x&&x.isFree===true).length;blocks.push(modelCatalogBlocksParagraph(t('Бесплатные модели: '+count+' · каталог NaraRouter'+(session.naraPricingStale?' · кеш':''),'Free models: '+count+' · NaraRouter catalog'+(session.naraPricingStale?' · cached':''))));}
+    else blocks.push(modelCatalogBlocksParagraph(t('Публичные цены NaraRouter недоступны. Доступные по ключу модели остаются видны, фильтр бесплатных отключён.','NaraRouter public pricing is unavailable. Key-authorized models remain visible; Free filter is disabled.')));
+  }
   if (session.filters.free || session.filters.minContext ||
       session.filters.image || session.filters.file || session.filters.audio ||
       session.filters.reasoning || session.filters.tools) {
@@ -385,26 +426,11 @@ function modelCatalogFiltersRich(session, user) {
       'You can enable multiple filters at once. Unknown capabilities are not treated as confirmed.'
     ))
   ];
-  if (session.providerId === 'nvidia' && session.freeMetadataAvailable !== true) {
-    blocks.push(modelCatalogBlocksParagraph(t(
-      'Не вдалося отримати позначки Free Endpoint із NVIDIA NGC. Повторіть відкриття каталогу пізніше.',
-      'Could not retrieve Free Endpoint labels from NVIDIA NGC. Reopen the catalogue later to retry.'
-    )));
-    blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton(tick(f.image) + t('Зображення', 'Images'), 'mc:toggle:image', f.image ? 'success' : undefined)
-    ]));
-  } else {
-    blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton(tick(f.free) + t('Безкоштовні', 'Free'), 'mc:toggle:free', f.free ? 'success' : undefined),
-      modelCatalogButton(tick(f.image) + t('Зображення', 'Images'), 'mc:toggle:image', f.image ? 'success' : undefined)
-    ]));
-    if (session.providerId === 'nvidia' && session.freeMetadataStale) {
-      blocks.push(modelCatalogBlocksParagraph(t(
-        'NVIDIA NGC временно недоступен: используются последние сохранённые данные.',
-        'NVIDIA NGC is temporarily unavailable; using the last cached catalogue.'
-      )));
-    }
-  }
+  const noFreeMeta=(session.providerId==='nvidia'&&session.freeMetadataAvailable!==true)||(session.providerId==='nararouter'&&session.naraPricingAvailable!==true);
+  if(noFreeMeta){const note=session.providerId==='nvidia'?t('Не удалось получить NVIDIA Free Endpoint метки.','Could not load NVIDIA Free Endpoint labels.'):t('Не удалось получить публичные цены NaraRouter; фильтр бесплатных временно недоступен.','Could not load NaraRouter pricing; Free filter is unavailable.');blocks.push(modelCatalogBlocksParagraph(note));blocks.push(modelCatalogBlocksButtons([modelCatalogButton(tick(f.image)+t('Зображення','Images'),'mc:toggle:image',f.image?'success':undefined)]));}
+  else blocks.push(modelCatalogBlocksButtons([modelCatalogButton(tick(f.free)+t('Безкоштовні','Free'),'mc:toggle:free',f.free?'success':undefined),modelCatalogButton(tick(f.image)+t('Зображення','Images'),'mc:toggle:image',f.image?'success':undefined)]));
+  if(session.providerId==='nvidia'&&session.freeMetadataStale)blocks.push(modelCatalogBlocksParagraph(t('NVIDIA cached data is being used.','NVIDIA cached data is being used.')));
+  if(session.providerId==='nararouter'&&session.naraPricingStale)blocks.push(modelCatalogBlocksParagraph(t('NaraRouter cached pricing data is being used.','NaraRouter cached pricing data is being used.')));
   const remainingFilterBlocks = [
     modelCatalogBlocksButtons([
       modelCatalogButton(tick(f.file) + t('Файли', 'Files'), 'mc:toggle:file', f.file ? 'success' : undefined),
@@ -446,11 +472,11 @@ function modelCatalogFiltersRich(session, user) {
 function modelCatalogCardRich(model, user, selected = false, note = '') {
   const t = (uk, en) => uiText(user, uk, en);
   const tags = MODEL_CATALOG.getTags(model);
-  const input = MODEL_CATALOG.formatPricePerMillion(model.promptPrice);
-  const output = MODEL_CATALOG.formatPricePerMillion(model.completionPrice);
-  const priceText = model.promptPrice !== null && model.completionPrice !== null
-    ? input + ' ' + t('вхід', 'input') + ' · ' + output + ' ' + t('вихід', 'output')
-    : t('Немає даних', 'No data');
+  const isNara=model.providerId==='nararouter';
+  const input=isNara?MODEL_CATALOG.formatNaraPricePerMillion(model.inputCreditPer1k):MODEL_CATALOG.formatPricePerMillion(model.promptPrice);
+  const output=isNara?MODEL_CATALOG.formatNaraPricePerMillion(model.outputCreditPer1k):MODEL_CATALOG.formatPricePerMillion(model.completionPrice);
+  const hasPrice=isNara?model.inputCreditPer1k!==null&&model.outputCreditPer1k!==null:model.promptPrice!==null&&model.completionPrice!==null;
+  const priceText=hasPrice?input+' '+t('вхід','input')+' · '+output+' '+t('вихід','output'):t('Немає даних','No data');
   const modalities = model.inputModalities.length
     ? model.inputModalities.map((item) => ({
       text: ({ text: t('Текст', 'Text'), image: t('Зображення', 'Images'), audio: t('Аудіо', 'Audio'), file: t('Файли', 'Files'), video: t('Відео', 'Video') })[item] || item
@@ -511,43 +537,36 @@ async function fetchModelCatalogForUser(user, query = '', sort = 'popular') {
     speed: 'throughput-high-to-low'
   })[sort] || 'most-popular';
   const options = profile.id === 'openrouter' ? { query, sort: openRouterSort } : {};
-  const request = PROVIDER_ADAPTERS.modelsRequest(profile, user.apiKey, false, options);
-  const nvidiaMetadataPromise = profile.id === 'nvidia' ? fetchNvidiaFreeEndpointMetadata() : Promise.resolve(null);
-  const [response, nvidiaMetadata] = await Promise.all([
-    fetchImpl(request.url, {
-      method: 'GET', headers: request.headers,
-      signal: AbortSignal.timeout(MODEL_CATALOG_REQUEST_TIMEOUT_MS)
-    }),
-    nvidiaMetadataPromise
-  ]);
+  const request=PROVIDER_ADAPTERS.modelsRequest(profile,user.apiKey,false,options);
+  const nvidiaMetadataPromise=profile.id==='nvidia'?fetchNvidiaFreeEndpointMetadata():Promise.resolve(null);
+  const naraPricingPromise=profile.id==='nararouter'?fetchNaraRouterPricingMetadata(profile):Promise.resolve(null);
+  const [response,nvidiaMetadata,naraPricingMetadata]=await Promise.all([fetchImpl(request.url,{method:'GET',headers:request.headers,signal:AbortSignal.timeout(MODEL_CATALOG_REQUEST_TIMEOUT_MS)}),nvidiaMetadataPromise,naraPricingPromise]);
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(providerErrorSummary(response.status, extractProviderErrorMessage(payload)));
     error.status = Number(response.status) || 502;
     throw error;
   }
-  const records = PROVIDER_ADAPTERS.extractModelRecords(profile, payload);
-  const models = records.slice(0, 5_000)
-    .map((raw) => MODEL_CATALOG.normalizeModel(raw, profile.id))
-    .filter(Boolean);
+  const records=PROVIDER_ADAPTERS.extractModelRecords(profile,payload);
+  const authorized=records.slice(0,5000);
+  const enriched=profile.id==='nararouter'&&naraPricingMetadata&&naraPricingMetadata.available?MODEL_CATALOG.mergeNaraRouterPricing(authorized,naraPricingMetadata.records):authorized;
+  const models=enriched.map(raw=>MODEL_CATALOG.normalizeModel(raw,profile.id)).filter(Boolean);
   if (profile.id === 'nvidia' && nvidiaMetadata && nvidiaMetadata.available) {
     for (const model of models) model.isFree = nvidiaMetadata.ids.has(model.id.toLowerCase());
   }
-  const freeMetadata = profile.id === 'nvidia' && nvidiaMetadata ? {
-    freeMetadataAvailable: nvidiaMetadata.available === true,
-    freeMetadataStale: nvidiaMetadata.stale === true,
-    freeMetadataUpdatedAt: nvidiaMetadata.updatedAt || null
-  } : {};
+  const freeMetadata=profile.id==='nvidia'&&nvidiaMetadata?{freeMetadataAvailable:nvidiaMetadata.available===true,freeMetadataStale:nvidiaMetadata.stale===true,freeMetadataUpdatedAt:nvidiaMetadata.updatedAt||null}:{};
+  const naraPricingState=profile.id==='nararouter'&&naraPricingMetadata?{naraPricingAvailable:naraPricingMetadata.available===true,naraPricingStale:naraPricingMetadata.stale===true,naraPricingUpdatedAt:naraPricingMetadata.updatedAt||null}:{};
   if (query && profile.id !== 'openrouter') {
     const needle = query.toLocaleLowerCase();
     return {
       profile,
       models: models.filter((model) =>
         (model.id + ' ' + model.name + ' ' + model.description).toLocaleLowerCase().includes(needle)),
-      ...freeMetadata
+      ...freeMetadata,
+      ...naraPricingState
     };
   }
-  return { profile, models, ...freeMetadata };
+  return { profile, models, ...freeMetadata, ...naraPricingState };
 }
 
 async function fetchModelDetailsForUser(user, selectedModel, fallbackRecord) {
@@ -595,6 +614,9 @@ function newModelCatalogSession(user, chatId, messageId, models, query = '', met
     freeMetadataAvailable: metadata.freeMetadataAvailable === true,
     freeMetadataStale: metadata.freeMetadataStale === true,
     freeMetadataUpdatedAt: metadata.freeMetadataUpdatedAt || null,
+    naraPricingAvailable: metadata.naraPricingAvailable === true,
+    naraPricingStale: metadata.naraPricingStale === true,
+    naraPricingUpdatedAt: metadata.naraPricingUpdatedAt || null,
     query: String(query || '').slice(0, 100),
     page: 0,
     filters: {
@@ -896,9 +918,7 @@ async function handlePendingModelCatalogReply(message, user, text) {
     }
 
     session.models = result.models;
-    session.freeMetadataAvailable = result.freeMetadataAvailable === true;
-    session.freeMetadataStale = result.freeMetadataStale === true;
-    session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
+    applyModelCatalogMetadata(session, result);
     session.query = '';
     session.page = 0;
     session.selected = null;
@@ -954,9 +974,7 @@ async function handlePendingModelCatalogReply(message, user, text) {
   try {
     const result = await fetchModelCatalogForUser(user, query, session.filters.sort);
     session.models = result.models;
-    session.freeMetadataAvailable = result.freeMetadataAvailable === true;
-    session.freeMetadataStale = result.freeMetadataStale === true;
-    session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
+    applyModelCatalogMetadata(session, result);
     session.query = query;
     session.page = 0;
     session.selected = null;
@@ -1016,9 +1034,7 @@ async function handleModelCatalogCallback(query, user, data) {
         session.query = '';
         const result = await fetchModelCatalogForUser(user, '', session.filters.sort);
         session.models = result.models;
-        session.freeMetadataAvailable = result.freeMetadataAvailable === true;
-        session.freeMetadataStale = result.freeMetadataStale === true;
-        session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
+        applyModelCatalogMetadata(session, result);
       }
       session.page = 0;
       saveModelCatalogState(user, session);
@@ -1074,9 +1090,7 @@ async function handleModelCatalogCallback(query, user, data) {
         ]));
         const result = await fetchModelCatalogForUser(user, session.query, session.filters.sort);
         session.models = result.models;
-        session.freeMetadataAvailable = result.freeMetadataAvailable === true;
-        session.freeMetadataStale = result.freeMetadataStale === true;
-        session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
+        applyModelCatalogMetadata(session, result);
       }
       prepareModelCatalogView(session);
       saveModelCatalogState(user, session);
@@ -1091,9 +1105,7 @@ async function handleModelCatalogCallback(query, user, data) {
       session.page = 0;
       const result = await fetchModelCatalogForUser(user, session.query, 'popular');
       session.models = result.models;
-      session.freeMetadataAvailable = result.freeMetadataAvailable === true;
-      session.freeMetadataStale = result.freeMetadataStale === true;
-      session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
+      applyModelCatalogMetadata(session, result);
       prepareModelCatalogView(session);
       saveModelCatalogState(user, session);
       await editModelCatalogMessage(session, modelCatalogFiltersRich(session, user));
