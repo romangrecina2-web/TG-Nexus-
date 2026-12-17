@@ -38,6 +38,7 @@
     { id: 'vercel', name: 'Vercel AI Gateway', url: 'https://ai-gateway.vercel.sh/v1', protocol: 'openai', authType: 'bearer', chatPath: '/chat/completions', responsesPath: '/responses', modelsPath: '/models' },
     { id: 'clarifai', name: 'Clarifai', url: 'https://api.clarifai.com/v2/ext/openai/v1', protocol: 'openai', authType: 'key', chatPath: '/chat/completions', responsesPath: '/responses', modelsEndpoint: false },
     { id: 'nebius', name: 'Nebius AI Studio', url: 'https://api.studio.nebius.ai/v1', protocol: 'openai', authType: 'bearer', chatPath: '/chat/completions', modelsPath: '/models' },
-    { id: 'hunyuan', name: 'Tencent Hunyuan', url: 'https://api.hunyuan.cloud.tencent.com/v1', protocol: 'openai', authType: 'bearer', chatPath: '/chat/completions', modelsPath: '/models', notice: 'Используется OpenAI-compatible Chat Completions API; новые возможности Tencent постепенно переводит на TokenHub.' }
+    { id: 'hunyuan', name: 'Tencent Hunyuan', url: 'https://api.hunyuan.cloud.tencent.com/v1', protocol: 'openai', authType: 'bearer', chatPath: '/chat/completions', modelsPath: '/models', notice: 'Используется OpenAI-compatible Chat Completions API; новые возможности Tencent постепенно переводит на TokenHub.' },
+    { id: 'nararouter', name: 'NaraRouter', url: 'https://router.bynara.id/v1', protocol: 'openai', authType: 'bearer', chatPath: '/chat/completions', modelsPath: '/models', pricingPath: '/api/pricing', notice: 'Список моделей зависит от API-ключа; метаданные и цены берутся из публичного каталога NaraRouter.' }
   ];
 });

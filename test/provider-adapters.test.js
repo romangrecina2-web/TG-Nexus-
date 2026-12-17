@@ -5,10 +5,10 @@ const assert = require('node:assert/strict');
 const catalog = require('../provider-catalog');
 const adapters = require('../provider-adapters');
 
-test('catalog contains 30 unique HTTPS provider profiles', () => {
-  assert.equal(catalog.length, 30);
-  assert.equal(new Set(catalog.map((item) => item.id)).size, 30);
-  assert.equal(new Set(catalog.map((item) => item.url)).size, 30);
+test('catalog contains 31 unique HTTPS provider profiles', () => {
+  assert.equal(catalog.length, 31);
+  assert.equal(new Set(catalog.map((item) => item.id)).size, 31);
+  assert.equal(new Set(catalog.map((item) => item.url)).size, 31);
   for (const provider of catalog) {
     assert.ok(provider.name);
     assert.ok(provider.url.startsWith('https://'), provider.id);
@@ -786,3 +786,5 @@ test('NVIDIA model catalogue preserves chat models and omits explicit non-chat-o
     'nvidia/nemotron-chat-test'
   ]);
 });
+
+test('NaraRouter uses shared OpenAI chat and authenticated models routes',()=>{const n=catalog.find(x=>x.id==='nararouter');assert.ok(n);assert.equal(n.pricingPath,'/api/pricing');const c=adapters.buildModelRequest(n,{apiKey:'sk-nry-test-key',model:'glm-flash',messages:[{role:'user',content:'OK'}],stream:false},false);assert.equal(c.url,'https://router.bynara.id/v1/chat/completions');assert.equal(c.headers.Authorization,'Bearer sk-nry-test-key');const m=adapters.modelsRequest(n,'sk-nry-test-key',false);assert.equal(m.url,'https://router.bynara.id/v1/models');assert.equal(m.headers.Authorization,'Bearer sk-nry-test-key');assert.deepEqual(adapters.extractModelRecords(n,{data:[{alias:'alias'}]}),[{alias:'alias',id:'alias'}]);});
