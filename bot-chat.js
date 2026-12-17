@@ -3725,6 +3725,97 @@ const pendingAdminInput = new Map();
     return true;
   }
 
+  const USER_COMMAND_COOLDOWNS_MS = Object.freeze({
+    key: 30_000,
+    promocode: 60_000,
+    test: 60_000
+  });
+
+  function getUserCommandCooldown(user, command, now = Date.now()) {
+    const durationMs = USER_COMMAND_COOLDOWNS_MS[command];
+    if (!durationMs) throw new TypeError('Unsupported Telegram command cooldown.');
+
+    const saved = user && user.commandCooldowns &&
+      typeof user.commandCooldowns === 'object' && !Array.isArray(user.commandCooldowns)
+      ? user.commandCooldowns : null;
+    const until = saved ? Math.max(0, Number(saved[command]) || 0) : 0;
+    const remainingMs = Math.max(0, until - now);
+    return {
+      allowed: remainingMs <= 0,
+      remainingSeconds: Math.ceil(remainingMs / 1000),
+      durationMs
+    };
+  }
+
+  function beginUserCommandCooldown(user, command, options = {}) {
+    if (!user || typeof user !== 'object') throw new TypeError('A Telegram user is required for command cooldowns.');
+    const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+    const status = getUserCommandCooldown(user, command, now);
+    if (!status.allowed) return status;
+
+    const previousContainer = user.commandCooldowns;
+    const hadValidContainer = !!previousContainer && typeof previousContainer === 'object' &&
+      !Array.isArray(previousContainer);
+    if (!hadValidContainer) user.commandCooldowns = {};
+    const cooldowns = user.commandCooldowns;
+    const hadPreviousValue = Object.prototype.hasOwnProperty.call(cooldowns, command);
+    const previousValue = cooldowns[command];
+    cooldowns[command] = now + status.durationMs;
+
+    let rolledBack = false;
+    const rollback = () => {
+      if (rolledBack) return;
+      rolledBack = true;
+      if (hadValidContainer) {
+        if (hadPreviousValue) cooldowns[command] = previousValue;
+        else delete cooldowns[command];
+      } else if (previousContainer === undefined) {
+        delete user.commandCooldowns;
+      } else {
+        user.commandCooldowns = previousContainer;
+      }
+    };
+
+    if (options.persist !== false) {
+      try {
+        store.save();
+      } catch (error) {
+        rollback();
+        throw error;
+      }
+    }
+    return { ...status, allowed: true, remainingSeconds: 0, rollback };
+  }
+
+  function formatCommandCooldownTime(seconds, user) {
+    const value = Math.max(1, Math.ceil(Number(seconds) || 1));
+    if (user && user.language === 'en') return formatElapsedDuration(value, 'en');
+    if (value < 60) return value + ' сек';
+    const minutes = Math.floor(value / 60);
+    const remainingSeconds = value % 60;
+    return minutes + ' хв' + (remainingSeconds ? ' ' + remainingSeconds + ' сек' : '');
+  }
+
+  function userCommandCooldownMessage(user, command, remainingSeconds) {
+    const messages = {
+      key: [
+        'Змінювати API-ключ можна не частіше ніж раз на 30 секунд. Зачекайте ',
+        'API keys can only be changed once every 30 seconds. Please wait '
+      ],
+      promocode: [
+        'Забагато спроб активації промокоду. Зачекайте ',
+        'Too many promo-code activation attempts. Please wait '
+      ],
+      test: [
+        'Перевірку підключення можна запускати раз на хвилину. Зачекайте ',
+        'Connection tests are limited to once per minute. Please wait '
+      ]
+    };
+    const pair = messages[command];
+    if (!pair) throw new TypeError('Unsupported Telegram command cooldown message.');
+    return uiText(user, pair[0], pair[1]) + formatCommandCooldownTime(remainingSeconds, user) + '.';
+  }
+
   async function handleKeyCommand(message, args) {
     // Delete the command immediately so the credential is not retained in Telegram chat history.
     try { await deleteTelegramMessage(message.chat.id, message.message_id); } catch {}
@@ -3756,15 +3847,23 @@ const pendingAdminInput = new Map();
           inferredProviderId + uiText(user, ', а потім повторіть /key.', ', then retry /key.'));
         return;
       }
+      const cooldown = beginUserCommandCooldown(user, 'key', { persist: false });
+      if (!cooldown.allowed) {
+        await sendText(message.chat.id,
+          userCommandCooldownMessage(user, 'key', cooldown.remainingSeconds));
+        return;
+      }
+
       const previousKey = user.apiKey;
       const previousProviderApiKeys = JSON.parse(JSON.stringify(user.providerApiKeys || {}));
-      rememberProviderApiKey(user, providerCredentialId(user), args);
-      user.apiKey = args;
       try {
+        rememberProviderApiKey(user, providerCredentialId(user), args);
+        user.apiKey = args;
         store.save();
       } catch (error) {
         user.apiKey = previousKey;
         user.providerApiKeys = previousProviderApiKeys;
+        cooldown.rollback();
         throw error;
       }
       await sendText(message.chat.id,
@@ -4037,13 +4136,61 @@ const pendingAdminInput = new Map();
     return '';
   }
 
-  function extractAssistantText(payload) {
-    const content = payload && payload.choices && payload.choices[0] &&
-      payload.choices[0].message && payload.choices[0].message.content;
-    if (typeof content === 'string') return content.trim();
-    if (Array.isArray(content)) {
-      return content.map((part) => part && (part.text || part.content) || '')
+  async function readProviderJsonResponse(response) {
+    try {
+      if (!response || typeof response.json !== 'function') {
+        return { payload: {}, error: 'Provider did not return a JSON response body' };
+      }
+      const payload = await response.json();
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return { payload: {}, error: 'Provider returned JSON in an unsupported response format' };
+      }
+      return { payload, error: '' };
+    } catch {
+      return { payload: {}, error: 'Provider returned an empty or invalid JSON response body' };
+    }
+  }
+
+  function providerResponseBodyError(response, detail) {
+    const status = Number(response && response.status);
+    const statusLabel = Number.isFinite(status) && status > 0
+      ? ' (HTTP ' + Math.round(status) + ')'
+      : '';
+    return new Error(String(detail || 'Provider returned an unreadable response body') + statusLabel + '.');
+  }
+
+  function extractProviderTextValue(value) {
+    if (typeof value === 'string') return value.trim();
+    if (Array.isArray(value)) {
+      return value.map((part) => extractProviderTextValue(part))
         .filter(Boolean).join('\n').trim();
+    }
+    if (!value || typeof value !== 'object') return '';
+    for (const key of ['text', 'output_text', 'content', 'refusal']) {
+      if (value[key] === undefined || value[key] === null) continue;
+      const extracted = extractProviderTextValue(value[key]);
+      if (extracted) return extracted;
+    }
+    return '';
+  }
+
+  function extractAssistantText(payload) {
+    const choice = payload && Array.isArray(payload.choices) ? payload.choices[0] : null;
+    const message = choice && choice.message;
+    const candidates = [
+      message && message.content,
+      message && message.refusal,
+      choice && choice.text,
+      payload && payload.output_text,
+      payload && payload.output,
+      payload && payload.response && payload.response.output_text,
+      payload && payload.candidates && payload.candidates[0] &&
+        payload.candidates[0].content && payload.candidates[0].content.parts,
+      payload && payload.content
+    ];
+    for (const candidate of candidates) {
+      const extracted = extractProviderTextValue(candidate);
+      if (extracted) return extracted;
     }
     return '';
   }
@@ -4382,7 +4529,8 @@ const pendingAdminInput = new Map();
           streamOptions.onDelta
         );
       } else {
-        const payload = await response.json().catch(() => ({}));
+        const parsedResponse = await readProviderJsonResponse(response);
+        const payload = parsedResponse.payload;
         const providerFailure = !response.ok || extractProviderError(payload)
           ? providerErrorFromResponse(response.status, payload, response.headers)
           : null;
@@ -4396,6 +4544,7 @@ const pendingAdminInput = new Map();
           error.limitSource = providerFailure.metadata && providerFailure.metadata.limit_source || '';
           throw error;
         }
+        if (parsedResponse.error) throw providerResponseBodyError(response, parsedResponse.error);
         normalizedPayload = PROVIDER_ADAPTERS.normalizePayload(profile, payload, request.protocol);
       }
       const assistantMessage = normalizedPayload && normalizedPayload.choices &&
@@ -4403,7 +4552,15 @@ const pendingAdminInput = new Map();
       const toolCalls = Array.isArray(assistantMessage.tool_calls) ? assistantMessage.tool_calls : [];
       if (!toolCalls.length) {
         const answer = extractAssistantText(normalizedPayload);
-        if (!answer) throw new Error('Provider returned an empty response.');
+        if (!answer) {
+          const selectedChoice = normalizedPayload && Array.isArray(normalizedPayload.choices)
+            ? normalizedPayload.choices[0]
+            : null;
+          const finishReason = String(selectedChoice && selectedChoice.finish_reason || '')
+            .replace(/[^a-z0-9_-]/gi, '').slice(0, 40);
+          const reasonLabel = finishReason ? ' (finish_reason: ' + finishReason + ')' : '';
+          throw new Error('Provider completed the request without readable assistant text' + reasonLabel + '.');
+        }
         return answer.slice(0, MAX_MESSAGE_LENGTH);
       }
 
@@ -4512,7 +4669,8 @@ const pendingAdminInput = new Map();
         body: JSON.stringify(request.body),
         signal: AbortSignal.timeout(currentRequestTimeout(user) * 1000)
       });
-      const payload = await response.json().catch(() => ({}));
+      const parsedResponse = await readProviderJsonResponse(response);
+      const payload = parsedResponse.payload;
       const providerFailure = !response.ok || extractProviderError(payload)
         ? providerErrorFromResponse(response.status, payload, response.headers)
         : null;
@@ -4522,6 +4680,7 @@ const pendingAdminInput = new Map();
         }
         return { ok: false, message: providerFailure.message, status: providerFailure.status };
       }
+      if (parsedResponse.error) throw providerResponseBodyError(response, parsedResponse.error);
       const normalized = PROVIDER_ADAPTERS.normalizePayload(profile, payload, request.protocol);
       const answer = extractAssistantText(normalized);
       if (!answer) return { ok: false, message: 'Провайдер ответил без текста. Проверьте совместимость выбранной модели.' };
@@ -4535,6 +4694,12 @@ const pendingAdminInput = new Map();
   }
 
   async function handleTestCommand(message, user) {
+    const cooldown = beginUserCommandCooldown(user, 'test');
+    if (!cooldown.allowed) {
+      await sendText(message.chat.id,
+        userCommandCooldownMessage(user, 'test', cooldown.remainingSeconds));
+      return;
+    }
     if (!checkRateLimit(message.from.id)) {
       await sendText(message.chat.id, 'Слишком много запросов. Подождите минуту и повторите.');
       return;
@@ -5941,6 +6106,12 @@ async function handlePromoListCommand(chatId, userId) {
       if (command === 'mypro') { await sendProStatus(chatId, message.from.id); return true; }
       if (command === 'promocode') {
         if (!parsed.args) { await sendText(chatId, 'Использование: /promocode CODE'); return true; }
+        const cooldown = beginUserCommandCooldown(user, 'promocode');
+        if (!cooldown.allowed) {
+          await sendText(chatId,
+            userCommandCooldownMessage(user, 'promocode', cooldown.remainingSeconds));
+          return true;
+        }
         const result = store.redeemPromoCode(parsed.args, message.from.id);
         const response = {
           not_found: 'Промокод не найден.', disabled: 'Промокод отключён.',
