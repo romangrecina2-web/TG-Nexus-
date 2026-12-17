@@ -166,83 +166,14 @@ function formatPricePerMillion(value) {
   if (!Number.isFinite(value)) return 'Нет данных';
   const scaled = value * 1_000_000;
   if (scaled === 0) return '$0';
-  if (scaled < 0.01) return '
-
-function getTags(model) {
-  const tags = [];
-  if (model.isFree === true) tags.push('Бесплатная');
-  if (Number.isFinite(model.contextLength) && model.contextLength >= 100_000) tags.push('Глубокий контекст');
-  if (model.supportsReasoning) tags.push('Рассуждения');
-  if (model.inputModalities.includes('image')) tags.push('Изображения');
-  if (model.inputModalities.includes('file')) tags.push('Файлы');
-  if (model.inputModalities.includes('audio')) tags.push('Аудио');
-  if (model.supportsTools) tags.push('Инструменты');
-  return tags;
-}
-
-module.exports = {
-  extractNvidiaFreeEndpointIds,
-  filterModels,
-  formatPricePerMillion,
-  formatTokens,
-  getTags,
-  normalizeModel,
-  sortModels
-};
- + scaled.toFixed(5);
-  if (scaled < 1) return '
-
-function getTags(model) {
-  const tags = [];
-  if (model.isFree === true) tags.push('Бесплатная');
-  if (Number.isFinite(model.contextLength) && model.contextLength >= 100_000) tags.push('Глубокий контекст');
-  if (model.supportsReasoning) tags.push('Рассуждения');
-  if (model.inputModalities.includes('image')) tags.push('Изображения');
-  if (model.inputModalities.includes('file')) tags.push('Файлы');
-  if (model.inputModalities.includes('audio')) tags.push('Аудио');
-  if (model.supportsTools) tags.push('Инструменты');
-  return tags;
-}
-
-module.exports = {
-  extractNvidiaFreeEndpointIds,
-  filterModels,
-  formatPricePerMillion,
-  formatTokens,
-  getTags,
-  normalizeModel,
-  sortModels
-};
- + scaled.toFixed(3);
-  return '
-
-function getTags(model) {
-  const tags = [];
-  if (model.isFree === true) tags.push('Бесплатная');
-  if (Number.isFinite(model.contextLength) && model.contextLength >= 100_000) tags.push('Глубокий контекст');
-  if (model.supportsReasoning) tags.push('Рассуждения');
-  if (model.inputModalities.includes('image')) tags.push('Изображения');
-  if (model.inputModalities.includes('file')) tags.push('Файлы');
-  if (model.inputModalities.includes('audio')) tags.push('Аудио');
-  if (model.supportsTools) tags.push('Инструменты');
-  return tags;
-}
-
-module.exports = {
-  extractNvidiaFreeEndpointIds,
-  filterModels,
-  formatPricePerMillion,
-  formatTokens,
-  getTags,
-  normalizeModel,
-  sortModels
-};
- + scaled.toFixed(2);
+  if (scaled < 0.01) return '$' + scaled.toFixed(5);
+  if (scaled < 1) return '$' + scaled.toFixed(3);
+  return '$' + scaled.toFixed(2);
 }
 
 function formatNaraPricePerMillion(valuePer1k) {
   if (!Number.isFinite(valuePer1k)) return 'Нет данных';
-  return 'Rp ' + Math.round(valuePer1k * 1000).toLocaleString('ru-RU');
+  return 'Rp ' + Math.round(valuePer1k * 1_000).toLocaleString('ru-RU');
 }
 
 function mergeNaraRouterPricing(authorizedRecords, pricingRecords) {
@@ -252,7 +183,7 @@ function mergeNaraRouterPricing(authorizedRecords, pricingRecords) {
     const alias = String(item.alias || item.id || '').trim().toLowerCase();
     if (alias && !byAlias.has(alias)) byAlias.set(alias, item);
   }
-  // Authenticated /v1/models is the allow-list; public pricing only enriches it.
+  // The authenticated model endpoint is the allow-list; public metadata can only enrich it.
   return (Array.isArray(authorizedRecords) ? authorizedRecords : []).flatMap((record) => {
     if (!record || typeof record !== 'object') return [];
     const id = String(record.id || record.alias || record.name || record.model || '').trim();
@@ -260,7 +191,8 @@ function mergeNaraRouterPricing(authorizedRecords, pricingRecords) {
     const pricing = byAlias.get(id.toLowerCase());
     const merged = pricing ? { ...pricing, ...record } : { ...record };
     merged.id = id;
-    merged.name = String(record.name || record.display_name || (pricing && (pricing.display_name || pricing.name)) || id).trim();
+    merged.name = String(record.name || record.display_name ||
+      (pricing && (pricing.display_name || pricing.name)) || id).trim();
     return [merged];
   });
 }
@@ -278,7 +210,13 @@ function getTags(model) {
 }
 
 module.exports = {
-  extractNvidiaFreeEndpointIds, filterModels, formatNaraPricePerMillion,
-  formatPricePerMillion, mergeNaraRouterPricing, formatTokens, getTags,
-  normalizeModel, sortModels
+  extractNvidiaFreeEndpointIds,
+  filterModels,
+  formatNaraPricePerMillion,
+  formatPricePerMillion,
+  mergeNaraRouterPricing,
+  formatTokens,
+  getTags,
+  normalizeModel,
+  sortModels
 };
