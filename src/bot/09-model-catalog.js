@@ -235,9 +235,16 @@ function modelCatalogHomeRich(session, user) {
   ];
   const popular = models.slice(0, 4);
   if (!popular.length) {
-    blocks.push(modelCatalogBlocksParagraph(session.query
+    const sourceCount = Array.isArray(session.models) ? session.models.length : 0;
+    const emptyMessage = session.query
       ? t('За цим запитом нічого не знайдено.', 'No models matched this search.')
-      : t('Постачальник не повернув список моделей. Спробуйте пошук або введіть ID вручну.', 'The provider returned no model list. Try searching or enter a model ID manually.')));
+      : sourceCount > 0
+        ? t(
+          'API повернув ' + sourceCount + ' моделей, але активні фільтри приховали їх усі. Змініть або скиньте фільтри.',
+          'The API returned ' + sourceCount + ' models, but the active filters excluded all of them. Change or reset the filters.'
+        )
+        : t('Постачальник справді повернув порожній список моделей. Спробуйте повторити запит або введіть ID вручну.', 'The provider returned an empty model list. Retry the request or enter a model ID manually.');
+    blocks.push(modelCatalogBlocksParagraph(emptyMessage));
   } else {
     for (let index = 0; index < popular.length; index += 2) {
       blocks.push(modelCatalogBlocksButtons(popular.slice(index, index + 2).map((model) => {

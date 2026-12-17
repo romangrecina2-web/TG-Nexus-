@@ -759,3 +759,30 @@ test('Chat Completions never sends the Responses-only max_tool_calls field to ca
   assert.ok(profiles.some((profile) => profile.id === 'gemini'),
     'The provider-independent test must include Gemini.');
 });
+
+test('NVIDIA model catalogue preserves chat models and omits explicit non-chat-only endpoints', () => {
+  const nvidia = catalog.find((item) => item.id === 'nvidia');
+  const records = adapters.extractModelRecords(nvidia, {
+    object: 'list',
+    data: [
+      { id: 'z-ai/glm-5.3-flash', object: 'model', owned_by: 'z-ai' },
+      {
+        id: 'nvidia/nemotron-3.5-decision-8b',
+        object: 'model',
+        owned_by: 'nvidia',
+        supported_endpoints: ['/v1/decisions', '/v1/systemone']
+      },
+      {
+        id: 'nvidia/nemotron-chat-test',
+        object: 'model',
+        owned_by: 'nvidia',
+        supported_endpoints: ['/v1/chat/completions']
+      }
+    ]
+  });
+
+  assert.deepEqual(records.map((item) => item.id), [
+    'z-ai/glm-5.3-flash',
+    'nvidia/nemotron-chat-test'
+  ]);
+});
