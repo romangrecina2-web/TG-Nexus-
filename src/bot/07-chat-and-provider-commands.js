@@ -209,6 +209,97 @@
     return true;
   }
 
+  const USER_COMMAND_COOLDOWNS_MS = Object.freeze({
+    key: 30_000,
+    promocode: 60_000,
+    test: 60_000
+  });
+
+  function getUserCommandCooldown(user, command, now = Date.now()) {
+    const durationMs = USER_COMMAND_COOLDOWNS_MS[command];
+    if (!durationMs) throw new TypeError('Unsupported Telegram command cooldown.');
+
+    const saved = user && user.commandCooldowns &&
+      typeof user.commandCooldowns === 'object' && !Array.isArray(user.commandCooldowns)
+      ? user.commandCooldowns : null;
+    const until = saved ? Math.max(0, Number(saved[command]) || 0) : 0;
+    const remainingMs = Math.max(0, until - now);
+    return {
+      allowed: remainingMs <= 0,
+      remainingSeconds: Math.ceil(remainingMs / 1000),
+      durationMs
+    };
+  }
+
+  function beginUserCommandCooldown(user, command, options = {}) {
+    if (!user || typeof user !== 'object') throw new TypeError('A Telegram user is required for command cooldowns.');
+    const now = Number.isFinite(Number(options.now)) ? Number(options.now) : Date.now();
+    const status = getUserCommandCooldown(user, command, now);
+    if (!status.allowed) return status;
+
+    const previousContainer = user.commandCooldowns;
+    const hadValidContainer = !!previousContainer && typeof previousContainer === 'object' &&
+      !Array.isArray(previousContainer);
+    if (!hadValidContainer) user.commandCooldowns = {};
+    const cooldowns = user.commandCooldowns;
+    const hadPreviousValue = Object.prototype.hasOwnProperty.call(cooldowns, command);
+    const previousValue = cooldowns[command];
+    cooldowns[command] = now + status.durationMs;
+
+    let rolledBack = false;
+    const rollback = () => {
+      if (rolledBack) return;
+      rolledBack = true;
+      if (hadValidContainer) {
+        if (hadPreviousValue) cooldowns[command] = previousValue;
+        else delete cooldowns[command];
+      } else if (previousContainer === undefined) {
+        delete user.commandCooldowns;
+      } else {
+        user.commandCooldowns = previousContainer;
+      }
+    };
+
+    if (options.persist !== false) {
+      try {
+        store.save();
+      } catch (error) {
+        rollback();
+        throw error;
+      }
+    }
+    return { ...status, allowed: true, remainingSeconds: 0, rollback };
+  }
+
+  function formatCommandCooldownTime(seconds, user) {
+    const value = Math.max(1, Math.ceil(Number(seconds) || 1));
+    if (user && user.language === 'en') return formatElapsedDuration(value, 'en');
+    if (value < 60) return value + ' сек.';
+    const minutes = Math.floor(value / 60);
+    const remainingSeconds = value % 60;
+    return minutes + ' мин.' + (remainingSeconds ? ' ' + remainingSeconds + ' сек.' : '');
+  }
+
+  function userCommandCooldownMessage(user, command, remainingSeconds) {
+    const messages = {
+      key: [
+        'Змінювати API-ключ можна не частіше ніж раз на 30 секунд. Зачекайте ',
+        'API keys can only be changed once every 30 seconds. Please wait '
+      ],
+      promocode: [
+        'Забагато спроб активації промокоду. Зачекайте ',
+        'Too many promo-code activation attempts. Please wait '
+      ],
+      test: [
+        'Перевірку підключення можна запускати раз на хвилину. Зачекайте ',
+        'Connection tests are limited to once per minute. Please wait '
+      ]
+    };
+    const pair = messages[command];
+    if (!pair) throw new TypeError('Unsupported Telegram command cooldown message.');
+    return uiText(user, pair[0], pair[1]) + formatCommandCooldownTime(remainingSeconds, user) + '.';
+  }
+
   async function handleKeyCommand(message, args) {
     // Delete the command immediately so the credential is not retained in Telegram chat history.
     try { await deleteTelegramMessage(message.chat.id, message.message_id); } catch {}
@@ -240,15 +331,23 @@
           inferredProviderId + uiText(user, ', а потім повторіть /key.', ', then retry /key.'));
         return;
       }
+      const cooldown = beginUserCommandCooldown(user, 'key', { persist: false });
+      if (!cooldown.allowed) {
+        await sendText(message.chat.id,
+          userCommandCooldownMessage(user, 'key', cooldown.remainingSeconds));
+        return;
+      }
+
       const previousKey = user.apiKey;
       const previousProviderApiKeys = JSON.parse(JSON.stringify(user.providerApiKeys || {}));
-      rememberProviderApiKey(user, providerCredentialId(user), args);
-      user.apiKey = args;
       try {
+        rememberProviderApiKey(user, providerCredentialId(user), args);
+        user.apiKey = args;
         store.save();
       } catch (error) {
         user.apiKey = previousKey;
         user.providerApiKeys = previousProviderApiKeys;
+        cooldown.rollback();
         throw error;
       }
       await sendText(message.chat.id,
