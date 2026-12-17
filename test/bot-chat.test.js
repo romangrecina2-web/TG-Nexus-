@@ -1603,7 +1603,7 @@ test('Telegram model catalogue shows rich model buttons and saves the selected m
 
 
 
-test('NVIDIA model catalogue shows returned models and explains that Free Endpoint status is unavailable', async () => {
+test('NVIDIA model catalogue reads Free Endpoint labels from NGC and filters exact model IDs', async () => {
   const ctx = makeBot({
     fetchImpl: async (url) => {
       if (String(url).endsWith('/models')) {
@@ -1611,6 +1611,19 @@ test('NVIDIA model catalogue shows returned models and explains that Free Endpoi
           { id: 'z-ai/glm-5.3-flash' },
           { id: 'minimaxai/minimax-m3.1-flash' }
         ] }) };
+      }
+      if (String(url).startsWith('https://api.ngc.nvidia.com/v2/search/catalog/resources/ENDPOINT')) {
+        return { ok: true, status: 200, json: async () => ({
+          resultTotal: 1,
+          results: [{ resources: [{
+            name: 'minimax-m3.1-flash',
+            labels: [
+              { key: 'general', values: ['Free Endpoint', 'Chat'], unresolvedValues: ['nim_type_preview', 'playgroundtype_chat'] },
+              { key: 'publisher', values: ['minimaxai'] }
+            ],
+            attributes: [{ key: 'AVAILABLE', value: 'true' }]
+          }] }]
+        }) };
       }
       throw new Error('Unexpected URL: ' + url);
     }
@@ -1621,13 +1634,20 @@ test('NVIDIA model catalogue shows returned models and explains that Free Endpoi
   const homeButtons = home.blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
   assert.ok(homeButtons.some((button) => button.callback_data === 'mc:model:0'));
   assert.ok(homeButtons.some((button) => button.callback_data === 'mc:model:1'));
-  assert.ok(home.blocks.some((block) => block.type === 'paragraph' && /Free Endpoint/.test(block.text)));
+  assert.ok(home.blocks.some((block) => block.type === 'paragraph' && /NVIDIA NGC/.test(block.text)));
 
   await ctx.bot.handleCallbackQuery(callbackQuery('mc:filters'));
   const filters = ctx.editedRichMessages.at(-1).richMessage;
   const filterButtons = filters.blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
-  assert.equal(filterButtons.some((button) => button.callback_data === 'mc:toggle:free'), false);
-  assert.ok(filters.blocks.some((block) => block.type === 'paragraph' && /Free Endpoint/.test(block.text)));
+  assert.ok(filterButtons.some((button) => button.callback_data === 'mc:toggle:free'));
+
+  await ctx.bot.handleCallbackQuery(callbackQuery('mc:toggle:free'));
+  await ctx.bot.handleCallbackQuery(callbackQuery('mc:all'));
+  const results = ctx.editedRichMessages.at(-1).richMessage;
+  assert.ok(results.blocks.some((block) => block.type === 'paragraph' && /Знайдено: 1/.test(block.text)));
+  const resultButtons = results.blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
+  assert.ok(resultButtons.some((button) => button.callback_data === 'mc:model:0'));
+  assert.equal(resultButtons.some((button) => button.callback_data === 'mc:model:1'), false);
 });
 
 test('/provider switches endpoint, retains the previous provider key, and clears the active key and model', async () => {
