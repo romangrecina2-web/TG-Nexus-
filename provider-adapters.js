@@ -863,6 +863,13 @@
       if (profile && profile.id === 'gemini' && raw && typeof raw === 'object' &&
           Array.isArray(raw.supportedGenerationMethods) &&
           !raw.supportedGenerationMethods.includes('generateContent')) continue;
+      // NVIDIA also lists specialized models that expose only non-chat routes.
+      // TG Nexus sends chat/completions requests, so omit entries explicitly
+      // restricted to endpoints other than /v1/chat/completions.
+      if (profile && profile.id === 'nvidia' && raw && typeof raw === 'object' &&
+          Array.isArray(raw.supported_endpoints) &&
+          !raw.supported_endpoints.some((endpoint) =>
+            String(endpoint || '').replace(/\/+$/, '').toLowerCase() === '/v1/chat/completions')) continue;
       const id = profile && profile.id === 'gemini'
         ? rawId.trim().replace(/^models\//, '')
         : rawId.trim();
