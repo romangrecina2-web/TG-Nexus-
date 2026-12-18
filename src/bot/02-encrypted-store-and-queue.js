@@ -650,9 +650,13 @@ function createEncryptedStore(options = {}) {
 
   function queueUserKey(update, updateId) {
     const callbackQuery = update && update.callback_query;
+    const chosenInlineResult = update && update.chosen_inline_result;
+    const inlineQuery = update && update.inline_query;
     const message = update && (update.message || update.edited_message || update.channel_post ||
       (callbackQuery && callbackQuery.message));
     const userId = (callbackQuery && callbackQuery.from && callbackQuery.from.id) ||
+      (chosenInlineResult && chosenInlineResult.from && chosenInlineResult.from.id) ||
+      (inlineQuery && inlineQuery.from && inlineQuery.from.id) ||
       (message && message.from && message.from.id);
     const chatId = message && message.chat && message.chat.id;
     return userId != null ? String(userId) : (chatId != null ? String(chatId) : 'update:' + String(updateId));
@@ -741,7 +745,7 @@ function createEncryptedStore(options = {}) {
     const item = queueItem(updateId);
     if (!item) throw new Error('The queued Telegram update no longer exists.');
     const index = item.outbox.length;
-    const supportedKind = ['document', 'rich_message', 'edit_message', 'edit_rich_message'];
+    const supportedKind = ['document', 'rich_message', 'edit_message', 'edit_rich_message', 'inline_edit_message'];
     const requestedKind = String(message.kind || '');
     const entry = {
       chatId: message.chatId,
@@ -757,6 +761,13 @@ function createEncryptedStore(options = {}) {
         throw new TypeError('A valid Telegram message ID is required for an edit operation.');
       }
       entry.messageId = messageId;
+      if (message.replyMarkup != null) entry.replyMarkup = message.replyMarkup;
+    } else if (entry.kind === 'inline_edit_message') {
+      const inlineMessageId = String(message.inlineMessageId || '').trim();
+      if (!inlineMessageId || inlineMessageId.length > 512) {
+        throw new TypeError('A valid Telegram inline message ID is required for an edit operation.');
+      }
+      entry.inlineMessageId = inlineMessageId;
       if (message.replyMarkup != null) entry.replyMarkup = message.replyMarkup;
     }
     if (entry.kind === 'document') {

@@ -256,6 +256,29 @@ function createBotChat(options = {}) {
       ...(replyMarkup ? { reply_markup: replyMarkup } : {})
     }));
 
+  async function editInlineTelegramMessage(inlineMessageId, text, replyMarkup) {
+    const normalizedId = String(inlineMessageId || '').trim();
+    if (!normalizedId || normalizedId.length > 512) throw new TypeError('A valid Telegram inline message ID is required.');
+    const normalizedText = String(text == null ? '' : text);
+    const context = updateContext.getStore();
+    if (context && Number.isSafeInteger(context.updateId)) {
+      store.appendOutbox(context.updateId, {
+        kind: 'inline_edit_message',
+        inlineMessageId: normalizedId,
+        text: normalizedText,
+        ...(replyMarkup != null ? { replyMarkup } : {})
+      });
+      if (typeof store.flush === 'function') await store.flush();
+      return true;
+    }
+    await telegramRequest('editMessageText', {
+      inline_message_id: normalizedId,
+      text: normalizedText,
+      ...(replyMarkup != null ? { reply_markup: replyMarkup } : {})
+    });
+    return true;
+  }
+
   function isTelegramMessageNotModified(error) {
     return /message is not modified/i.test(String(error && error.message || error || ''));
   }

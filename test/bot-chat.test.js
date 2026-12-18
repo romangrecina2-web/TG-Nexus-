@@ -17,6 +17,99 @@ const {
   telegramHtmlToPlainText
 } = require('../bot-chat');
 
+
+test('inline AI waits for result selection, uses only the current prompt and edits the inline message', async () => {
+  const telegramCalls = [];
+  const ctx = makeBot({
+    answer: 'Inline answer',
+    telegramApiCall: async (method, payload) => { telegramCalls.push({ method, payload }); return true; }
+  });
+  const user = ctx.bot.store.getUser(123456);
+  user.termsAcceptedVersion = '2026-12-02-v1';
+  user.apiKey = 'inline-test-api-key';
+  user.apiBaseUrl = 'https://provider.example/v1';
+  user.apiProviderId = 'custom';
+  user.model = 'test/model-a';
+  user.modelExplicit = true;
+  user.activeChatId = 'existing-chat';
+  user.chats = [{
+    id: 'existing-chat',
+    model: 'different-chat-model',
+    messages: [{ id: 'old', role: 'user', content: 'PRIVATE CHAT HISTORY' }]
+  }];
+  user.settings = { ...(user.settings || {}), maxTokens: 8_000, reasoning: 'high', internetSearch: true };
+  ctx.bot.store.save();
+  const chatsBefore = JSON.stringify(user.chats);
+
+  await ctx.bot.handleInlineQuery({
+    id: 'inline-query-1',
+    from: { id: 123456 },
+    query: 'Текущий отдельный вопрос'
+  });
+  assert.equal(ctx.providerCalls.length, 0, 'inline result lookup must not start generation');
+  const inlineAnswer = telegramCalls.find((call) => call.method === 'answerInlineQuery');
+  assert.ok(inlineAnswer);
+  const result = inlineAnswer.payload.results[0];
+  assert.equal(result.input_message_content.message_text, 'Текущий отдельный вопрос\n\n⏳ Обрабатываю запрос…');
+  assert.equal(result.reply_markup.inline_keyboard[0][0].callback_data, 'ia:' + result.id);
+
+  await ctx.bot.handleChosenInlineResult({
+    from: { id: 123456 },
+    query: 'Текущий отдельный вопрос',
+    result_id: result.id,
+    inline_message_id: 'inline-message-id'
+  });
+
+  assert.equal(ctx.providerCalls.length, 1);
+  const payload = JSON.parse(ctx.providerCalls[0].request.body);
+  assert.equal(payload.max_tokens, 1_200);
+  assert.equal(payload.reasoning_effort, 'minimal');
+  assert.equal(payload.tools, undefined);
+  assert.deepEqual(payload.messages.at(-1), { role: 'user', content: 'Текущий отдельный вопрос' });
+  assert.equal(JSON.stringify(payload.messages).includes('PRIVATE CHAT HISTORY'), false);
+  assert.equal(JSON.stringify(user.chats), chatsBefore);
+  assert.equal(user.activeChatId, 'existing-chat');
+  const edit = telegramCalls.find((call) =>
+    call.method === 'editMessageText' && call.payload.inline_message_id === 'inline-message-id');
+  assert.ok(edit);
+  assert.equal(edit.payload.text, 'Inline answer');
+  assert.deepEqual(edit.payload.reply_markup, { inline_keyboard: [] });
+});
+
+test('inline AI fallback callback starts generation when chosen-inline feedback is not delivered', async () => {
+  const telegramCalls = [];
+  const ctx = makeBot({
+    answer: 'Fallback answer',
+    telegramApiCall: async (method, payload) => { telegramCalls.push({ method, payload }); return true; }
+  });
+  const user = ctx.bot.store.getUser(123456);
+  user.termsAcceptedVersion = '2026-12-02-v1';
+  user.apiKey = 'inline-test-api-key';
+  user.apiBaseUrl = 'https://provider.example/v1';
+  user.apiProviderId = 'custom';
+  user.model = 'test/model-a';
+  user.modelExplicit = true;
+  ctx.bot.store.save();
+
+  await ctx.bot.handleInlineQuery({
+    id: 'inline-query-fallback',
+    from: { id: 123456 },
+    query: 'Резервный запуск'
+  });
+  const result = telegramCalls.find((call) => call.method === 'answerInlineQuery').payload.results[0];
+  await ctx.bot.handleInlineFallbackCallback({
+    id: 'inline-fallback-callback',
+    data: 'ia:' + result.id,
+    from: { id: 123456 },
+    inline_message_id: 'inline-fallback-message'
+  });
+  assert.equal(ctx.providerCalls.length, 1);
+  assert.ok(telegramCalls.some((call) =>
+    call.method === 'editMessageText' &&
+    call.payload.inline_message_id === 'inline-fallback-message' &&
+    call.payload.text === 'Fallback answer'));
+});
+
 test('elapsed duration uses minutes and hours in Russian and English', () => {
   assert.equal(formatElapsedDuration(0), '0 сек.');
   assert.equal(formatElapsedDuration(59), '59 сек.');

@@ -816,6 +816,18 @@ async function handleTermsCallback(query, targetBot) {
 }
 
 async function processTelegramUpdate(update, targetBot = botChat) {
+  if (update && update.inline_query) {
+    if (targetBot && typeof targetBot.handleInlineQuery === 'function') {
+      await targetBot.handleInlineQuery(update.inline_query);
+    }
+    return;
+  }
+  if (update && update.chosen_inline_result) {
+    if (targetBot && typeof targetBot.handleChosenInlineResult === 'function') {
+      await targetBot.handleChosenInlineResult(update.chosen_inline_result);
+    }
+    return;
+  }
   if (update && update.pre_checkout_query) {
     if (!targetBot || typeof targetBot.handlePreCheckoutQuery !== 'function') {
       throw new Error('Telegram pre-checkout handler is unavailable.');
@@ -825,6 +837,11 @@ async function processTelegramUpdate(update, targetBot = botChat) {
   }
   const callbackQuery = update && update.callback_query;
   if (callbackQuery) {
+    if (String(callbackQuery.data || '').startsWith('ia:') &&
+        targetBot && typeof targetBot.handleInlineFallbackCallback === 'function') {
+      await targetBot.handleInlineFallbackCallback(callbackQuery);
+      return;
+    }
     if (await handleLanguageCallback(callbackQuery, targetBot)) return;
     if (await handleTermsCallback(callbackQuery, targetBot)) return;
     const callbackUserId = callbackQuery.from && callbackQuery.from.id;
@@ -917,6 +934,17 @@ async function handleWebhook(req, res, dependencies = {}) {
         if (!error.status) error.status = 503;
         throw error;
       }
+    }
+    if (update && update.inline_query) {
+      if (!textBot || typeof textBot.handleInlineQuery !== 'function') {
+        const error = new Error('Telegram inline query handler is unavailable.');
+        error.status = 503;
+        throw error;
+      }
+      await textBot.handleInlineQuery(update.inline_query);
+      webhookDiagnostics.updatesProcessed += 1;
+      webhookDiagnostics.lastProcessedAt = new Date().toISOString();
+      return json(res, 200, { ok: true, inline: true });
     }
     if (!textBot || typeof textBot.enqueueUpdate !== 'function') {
       const error = new Error('Telegram update queue is unavailable.');
@@ -1175,7 +1203,11 @@ async function configureWebhook() {
       await telegramApi('setMySettings', {
         has_topics_enabled: true,
         allows_users_to_create_topics: false,
-        has_topic_sidebar: true
+        has_topic_sidebar: true,
+        supports_inline_queries: true,
+        inline_query_placeholder: 'Спросите TG Nexus AI…',
+        inline_feedback_share_denominator: 1,
+        callback_query_mode: 'auto'
       });
       webhookDiagnostics.topicsEnabled = true;
       if (botChat && typeof botChat.setTelegramTopicsEnabled === 'function') {
@@ -1190,7 +1222,7 @@ async function configureWebhook() {
     await telegramApi('setWebhook', {
       url: webhookUrl,
       secret_token: WEBHOOK_SECRET,
-      allowed_updates: ['message', 'callback_query', 'pre_checkout_query']
+      allowed_updates: ['message', 'callback_query', 'pre_checkout_query', 'inline_query', 'chosen_inline_result']
     });
     webhookDiagnostics.configured = true;
 

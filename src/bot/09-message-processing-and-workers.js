@@ -655,7 +655,13 @@
     if (!options.storageAlreadyFlushed && typeof store.flush === 'function') await store.flush();
     const state = store.getOutboxState(updateId);
     for (const entry of state.pending) {
-      if (entry.kind === 'document') {
+      if (entry.kind === 'inline_edit_message') {
+        await telegramRequest('editMessageText', {
+          inline_message_id: entry.inlineMessageId,
+          text: entry.text,
+          ...(entry.replyMarkup != null ? { reply_markup: entry.replyMarkup } : {})
+        });
+      } else if (entry.kind === 'document') {
         await rawSendTelegramDocument(entry.chatId, {
           fileName: entry.fileName,
           mimeType: entry.mimeType,
