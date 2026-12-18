@@ -7744,7 +7744,7 @@ async function handleModelCatalogCallback(query, user, data) {
   }
 }
 
-    const INLINE_RESULT_TTL_MS = 15 * 60_000;
+  const INLINE_RESULT_TTL_MS = 15 * 60_000;
   const MAX_PENDING_INLINE_RESULTS = 1_000;
   const pendingInlineResults = new Map();
   const activeInlineGenerations = new Set();
