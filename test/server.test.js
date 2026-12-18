@@ -422,6 +422,33 @@ test('web search rejects users without consent or PRO and falls back to built-in
   });
 });
 
+
+test('chosen_inline_result updates are dispatched to the inline handler without a chat message', async () => {
+  const received = [];
+  const fakeBot = { async handleChosenInlineResult(result) { received.push(result); } };
+  const chosen = {
+    from: { id: 123456 },
+    result_id: '0123456789abcdef01234567',
+    inline_message_id: 'inline-message-id',
+    query: 'one-shot prompt'
+  };
+  await processTelegramUpdate({ update_id: 22, chosen_inline_result: chosen }, fakeBot);
+  assert.deepEqual(received, [chosen]);
+});
+
+test('inline fallback callbacks are routed before normal private-chat callback checks', async () => {
+  const received = [];
+  const fakeBot = { async handleInlineFallbackCallback(query) { received.push(query); } };
+  const query = {
+    id: 'inline-callback',
+    data: 'ia:0123456789abcdef01234567',
+    from: { id: 123456 },
+    inline_message_id: 'inline-message-id'
+  };
+  await processTelegramUpdate({ update_id: 23, callback_query: query }, fakeBot);
+  assert.deepEqual(received, [query]);
+});
+
 test('successful_payment message updates reach the PRO entitlement handler', async () => {
   const received = [];
   const user = { termsAcceptedVersion: '2026-12-02-v1' };

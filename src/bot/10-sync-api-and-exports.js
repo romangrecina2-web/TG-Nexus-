@@ -177,6 +177,9 @@
   return {
     handleMessage,
     handleCallbackQuery,
+    handleInlineQuery,
+    handleChosenInlineResult,
+    handleInlineFallbackCallback,
     getSyncState,
     applySyncState,
     setApiKey,
