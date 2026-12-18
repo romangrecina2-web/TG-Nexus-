@@ -1842,7 +1842,7 @@ function createBotChat(options = {}) {
   async function editInlineTelegramMessage(inlineMessageId, text, replyMarkup) {
     const normalizedId = String(inlineMessageId || '').trim();
     if (!normalizedId || normalizedId.length > 512) throw new TypeError('A valid Telegram inline message ID is required.');
-    const normalizedText = String(text == null ? '' : text);
+    const normalizedText = markdownToTelegramHtml(String(text == null ? '' : text));
     const context = updateContext.getStore();
     if (context && Number.isSafeInteger(context.updateId)) {
       store.appendOutbox(context.updateId, {
@@ -1857,6 +1857,7 @@ function createBotChat(options = {}) {
     await telegramRequest('editMessageText', {
       inline_message_id: normalizedId,
       text: normalizedText,
+      parse_mode: 'HTML',
       ...(replyMarkup != null ? { reply_markup: replyMarkup } : {})
     });
     return true;
@@ -6363,6 +6364,7 @@ async function handlePromoListCommand(chatId, userId) {
         await telegramRequest('editMessageText', {
           inline_message_id: entry.inlineMessageId,
           text: entry.text,
+          parse_mode: 'HTML',
           ...(entry.replyMarkup != null ? { reply_markup: entry.replyMarkup } : {})
         });
       } else if (entry.kind === 'document') {

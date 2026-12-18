@@ -659,6 +659,7 @@
         await telegramRequest('editMessageText', {
           inline_message_id: entry.inlineMessageId,
           text: entry.text,
+          parse_mode: 'HTML',
           ...(entry.replyMarkup != null ? { reply_markup: entry.replyMarkup } : {})
         });
       } else if (entry.kind === 'document') {

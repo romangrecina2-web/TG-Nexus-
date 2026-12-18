@@ -21,7 +21,7 @@ const {
 test('inline AI waits for result selection, uses only the current prompt and edits the inline message', async () => {
   const telegramCalls = [];
   const ctx = makeBot({
-    answer: 'Inline answer',
+    answer: '**Inline answer**\n\n*italic* and `code`',
     telegramApiCall: async (method, payload) => { telegramCalls.push({ method, payload }); return true; }
   });
   const user = ctx.bot.store.getUser(123456);
@@ -78,7 +78,8 @@ test('inline AI waits for result selection, uses only the current prompt and edi
   const edit = telegramCalls.find((call) =>
     call.method === 'editMessageText' && call.payload.inline_message_id === 'inline-message-id');
   assert.ok(edit);
-  assert.equal(edit.payload.text, 'Inline answer');
+  assert.equal(edit.payload.text, '<b>Inline answer</b>\n\n<i>italic</i> and <code>code</code>');
+  assert.equal(edit.payload.parse_mode, 'HTML');
   assert.deepEqual(edit.payload.reply_markup, { inline_keyboard: [] });
 });
 
