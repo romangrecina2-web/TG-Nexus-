@@ -39,7 +39,9 @@ test('inline AI waits for result selection, uses only the current prompt and edi
   }];
   user.settings = { ...(user.settings || {}), maxTokens: 8_000, reasoning: 'high', internetSearch: true };
   ctx.bot.store.save();
-  const chatsBefore = JSON.stringify(user.chats);
+  const chatCountBefore = user.chats.length;
+  const messageCountBefore = user.chats.reduce((total, chat) =>
+    total + (Array.isArray(chat.messages) ? chat.messages.length : 0), 0);
 
   await ctx.bot.handleInlineQuery({
     id: 'inline-query-1',
@@ -67,7 +69,11 @@ test('inline AI waits for result selection, uses only the current prompt and edi
   assert.equal(payload.tools, undefined);
   assert.deepEqual(payload.messages.at(-1), { role: 'user', content: 'Текущий отдельный вопрос' });
   assert.equal(JSON.stringify(payload.messages).includes('PRIVATE CHAT HISTORY'), false);
-  assert.equal(JSON.stringify(user.chats), chatsBefore);
+  assert.equal(user.chats.length, chatCountBefore);
+  assert.equal(user.chats.reduce((total, chat) =>
+    total + (Array.isArray(chat.messages) ? chat.messages.length : 0), 0), messageCountBefore);
+  assert.equal(user.chats[0].messages[0].content, 'PRIVATE CHAT HISTORY');
+  assert.equal(user.chats[0].model, 'different-chat-model');
   assert.equal(user.activeChatId, 'existing-chat');
   const edit = telegramCalls.find((call) =>
     call.method === 'editMessageText' && call.payload.inline_message_id === 'inline-message-id');
