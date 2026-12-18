@@ -152,6 +152,7 @@
       responsesPath: catalog && catalog.responsesPath,
       messagesPath: catalog && catalog.messagesPath,
       modelsPath: catalog && catalog.modelsPath,
+      pricingPath: catalog && catalog.pricingPath,
       responsesModels: catalog && catalog.responsesModels,
       responsesImages: catalog && catalog.responsesImages,
       notice: catalog && catalog.notice
