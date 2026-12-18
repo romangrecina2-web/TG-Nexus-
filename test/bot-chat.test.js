@@ -2827,7 +2827,7 @@ test('AI replies include an inline regenerate button and regenerate the matching
   assert.ok(editedReply.richMessage.markdown.includes('data="' + callbackData + '"'));
 });
 
-test('provider 429 errors identify an upstream limit and suppress immediate retry attempts', async () => {
+test('provider 429 errors retry three times after 3 seconds before showing overload', async () => {
   let requestCount = 0;
   const ctx = makeBot({
     fetchImpl: async () => {
@@ -2872,7 +2872,7 @@ test('provider 429 errors identify an upstream limit and suppress immediate retr
 
   await ctx.bot.handleCallbackQuery(callbackQuery(callbackData, userId, errorMessage.messageId));
 
-  assert.equal(requestCount, 1, 'the bot must not retry before Retry-After expires');
+  assert.equal(requestCount, 4, 'one initial request plus three retries after 3 seconds each');
   assert.ok(ctx.editedRichMessages.some((item) =>
     item.richMessage.markdown.includes('Повторный запрос к этой модели временно приостановлен')),
   'the regeneration response should explain that the provider cooldown is still active');

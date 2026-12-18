@@ -562,12 +562,17 @@
         maxToolCalls: availableTools.length ? 5 : 0,
         stream: inlineMode !== true && typeof streamOptions.onDelta === 'function'
       }, false);
-      const response = await fetchImpl(request.url, {
-        method: 'POST',
-        headers: request.headers,
-        body: JSON.stringify(request.body),
-        signal: AbortSignal.timeout(currentRequestTimeout(user) * 1000)
-      });
+      let response;
+      for (let retryAttempt = 0; retryAttempt <= 3; retryAttempt += 1) {
+        response = await fetchImpl(request.url, {
+          method: 'POST',
+          headers: request.headers,
+          body: JSON.stringify(request.body),
+          signal: AbortSignal.timeout(currentRequestTimeout(user) * 1000)
+        });
+        if (Number(response && response.status) !== 429 || retryAttempt === 3) break;
+        await new Promise((resolve) => setTimeout(resolve, 3_000));
+      }
       const responseContentType = String(
         response.headers && typeof response.headers.get === 'function'
           ? response.headers.get('content-type') || ''
