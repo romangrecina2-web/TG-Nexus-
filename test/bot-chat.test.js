@@ -27,7 +27,7 @@ test('inline AI waits for result selection, uses only the current prompt and edi
   const user = ctx.bot.store.getUser(123456);
   user.termsAcceptedVersion = '2026-12-02-v1';
   user.apiKey = 'inline-test-api-key';
-  user.apiBaseUrl = 'https://provider.example/v1';
+  user.apiBaseUrl = 'https://openrouter.ai/api/v1';
   user.apiProviderId = 'custom';
   user.model = 'test/model-a';
   user.modelExplicit = true;
@@ -64,8 +64,9 @@ test('inline AI waits for result selection, uses only the current prompt and edi
 
   assert.equal(ctx.providerCalls.length, 1);
   const payload = JSON.parse(ctx.providerCalls[0].request.body);
-  assert.equal(payload.max_tokens, 1_200);
-  assert.equal(payload.reasoning_effort, 'minimal');
+  assert.equal(payload.max_tokens, 1_584, 'the total budget includes a separate bounded reasoning allowance');
+  assert.deepEqual(payload.reasoning, { max_tokens: 384 });
+  assert.equal(payload.reasoning_effort, undefined);
   assert.equal(payload.tools, undefined);
   assert.deepEqual(payload.messages.at(-1), { role: 'user', content: 'Текущий отдельный вопрос' });
   assert.equal(JSON.stringify(payload.messages).includes('PRIVATE CHAT HISTORY'), false);

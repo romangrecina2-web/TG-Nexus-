@@ -192,7 +192,13 @@
     if (temperature !== '' && temperature !== null && temperature !== undefined && Number.isFinite(Number(temperature))) {
       body.temperature = Math.max(0, Math.min(2, Number(temperature)));
     }
-    if (options && options.reasoningEffort && options.reasoningEffort !== 'auto') {
+    const reasoningMaxTokens = Math.max(0, Math.min(8_000,
+      Math.round(Number(options && options.reasoningMaxTokens) || 0)));
+    let openRouterEndpoint = false;
+    try { openRouterEndpoint = new URL(base).hostname.toLowerCase() === 'openrouter.ai'; } catch {}
+    if (openRouterEndpoint && reasoningMaxTokens > 0) {
+      body.reasoning = { max_tokens: reasoningMaxTokens };
+    } else if (options && options.reasoningEffort && options.reasoningEffort !== 'auto') {
       body.reasoning_effort = options.reasoningEffort;
     }
     if (Array.isArray(options && options.tools) && options.tools.length) body.tools = options.tools;
@@ -383,7 +389,13 @@
     const solarReasoningModel = /^(?:solar-pro4|solar-mini4)(?:-|$)/i.test(model);
     const reasoningModel = isReasoningModel(model) || proAlias || solarReasoningModel;
     const requestedEffort = String(options && options.reasoningEffort || 'auto').toLowerCase();
-    if (proAlias || (reasoningModel && requestedEffort !== 'auto')) {
+    const reasoningMaxTokens = Math.max(0, Math.min(8_000,
+      Math.round(Number(options && options.reasoningMaxTokens) || 0)));
+    let openRouterEndpoint = false;
+    try { openRouterEndpoint = new URL(base).hostname.toLowerCase() === 'openrouter.ai'; } catch {}
+    if (openRouterEndpoint && reasoningMaxTokens > 0) {
+      body.reasoning = { max_tokens: reasoningMaxTokens };
+    } else if (proAlias || (reasoningModel && requestedEffort !== 'auto')) {
       const supportedEfforts = solarReasoningModel ? ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] : ['minimal', 'low', 'medium', 'high', 'xhigh'];
       const defaultEffort = proAlias && requestedEffort === 'auto' ? 'medium' : requestedEffort;
       const effort = supportedEfforts.includes(defaultEffort) ? defaultEffort : 'medium';

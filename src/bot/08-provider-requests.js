@@ -400,6 +400,9 @@
     const providerBase = normalizeApiBase(user.apiBaseUrl || apiBaseUrl);
     if (!providerBase) throw new Error('Provider endpoint is not configured.');
     const profile = providerProfile(user, providerBase);
+    let openRouterEndpoint = false;
+    try { openRouterEndpoint = new URL(providerBase).hostname.toLowerCase() === 'openrouter.ai'; } catch {}
+    const inlineReasoningTokenBudget = inlineMode && openRouterEndpoint ? 384 : 0;
     const recentMessages = inlineMode ? chat.messages.slice(-1) : chat.messages.slice(-MAX_MESSAGES_PER_CHAT);
     const selectedImageAttachments = new Set();
     let selectedImageCount = 0;
@@ -551,9 +554,10 @@
         apiKey: user.apiKey,
         model,
         messages,
-        maxTokens: inlineMode === true ? 1_200 : tokenLimit,
+        maxTokens: inlineMode === true ? 1_200 + inlineReasoningTokenBudget : tokenLimit,
         temperature: userSettings.temperature,
         reasoningEffort: inlineMode === true ? 'minimal' : userSettings.reasoning,
+        ...(inlineReasoningTokenBudget > 0 ? { reasoningMaxTokens: inlineReasoningTokenBudget } : {}),
         tools: availableTools,
         maxToolCalls: availableTools.length ? 5 : 0,
         stream: inlineMode !== true && typeof streamOptions.onDelta === 'function'
