@@ -2327,11 +2327,20 @@ test('searching a model and selecting its card assigns it to one chat using only
 
   const chatMessage = message('Проверь выбранную модель', 123456, 505);
   chatMessage.message_thread_id = 702;
-  await ctx.bot.handleMessage(chatMessage);
-  const request = ctx.providerCalls.find((call) => String(call.url).endsWith('/chat/completions'));
-  assert.ok(request, 'the selected chat should send a provider request');
-  assert.equal(JSON.parse(request.request.body).model, 'test/model-a');
-  assert.equal(ctx.bot.store.getUser(123456).chats.find((chat) => chat.id === 'active-chat').model, 'test/model-b');
+  assert.equal(ctx.bot.startUpdateWorker(async (update) => ctx.bot.handleMessage(update.message), {
+    concurrency: 1,
+    maxAttempts: 2
+  }), true);
+  try {
+    ctx.bot.enqueueUpdate({ update_id: 8050505, message: chatMessage });
+    await waitFor(() => ctx.bot.getWorkerStats().total === 0);
+    const request = ctx.providerCalls.find((call) => String(call.url).endsWith('/chat/completions'));
+    assert.ok(request, 'the selected chat should send a provider request');
+    assert.equal(JSON.parse(request.request.body).model, 'test/model-a');
+    assert.equal(ctx.bot.store.getUser(123456).chats.find((chat) => chat.id === 'active-chat').model, 'test/model-b');
+  } finally {
+    await ctx.bot.stopUpdateWorker({ timeoutMs: 1_000 });
+  }
 });
 
 test('model catalogue search uses ForceReply and does not forward the search phrase to the AI chat', async () => {
