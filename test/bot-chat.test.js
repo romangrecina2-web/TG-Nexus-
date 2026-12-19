@@ -2265,6 +2265,9 @@ test('searching a model and selecting its card assigns it to one chat using only
   });
   const user = ctx.bot.store.getUser(123456);
   user.apiKey = 'valid-test-key';
+  user.apiBaseUrl = 'https://provider.example/v1';
+  user.apiProviderId = 'custom';
+  user.termsAcceptedVersion = '2026-12-02-v1';
   user.model = 'test/global-default';
   user.modelExplicit = true;
   user.chats = [
