@@ -2247,23 +2247,7 @@ test('Telegram AI uses the sandbox tool and receives the result from the connect
 });
 
 test('searching a model and selecting its card assigns it to one chat using only a separate chat-title reply', async () => {
-  const ctx = makeBot({
-    fetchImpl: async (url, request) => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        data: [
-          { id: 'test/model-a', name: 'Model A', context_length: 128000,
-            pricing: { prompt: '0', completion: '0' },
-            architecture: { input_modalities: ['text'] } },
-          { id: 'test/model-b', name: 'Model B', context_length: 256000,
-            pricing: { prompt: '0.000001', completion: '0.000002' },
-            architecture: { input_modalities: ['text', 'image'] } }
-        ]
-      })
-    })
-  });
-  const user = ctx.bot.store.getUser(123456);
+  const ctx = makeBot();
   user.apiKey = 'valid-test-key';
   user.apiBaseUrl = 'https://provider.example/v1';
   user.apiProviderId = 'custom';
@@ -2342,6 +2326,8 @@ test('searching a model and selecting its card assigns it to one chat using only
     await ctx.bot.stopUpdateWorker({ timeoutMs: 1_000 });
   }
 });
+
+
 
 test('model catalogue search uses ForceReply and does not forward the search phrase to the AI chat', async () => {
   const ctx = makeBot({
