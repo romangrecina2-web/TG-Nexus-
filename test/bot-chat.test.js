@@ -2306,7 +2306,7 @@ test('searching a model and selecting its card assigns it to one chat using only
   const instruction = ctx.attempts.at(-2);
   const titlePrompt = ctx.attempts.at(-1);
   assert.ok(instruction.text.includes('Model A'));
-  assert.equal(instruction.options.reply_markup.force_reply, undefined);
+  assert.equal(instruction.options.reply_markup, undefined);
   assert.equal(titlePrompt.options.reply_markup.force_reply, true);
   assert.equal(titlePrompt.text, 'Назва чату:');
   assert.equal(titlePrompt.text.includes('Model A'), false);
