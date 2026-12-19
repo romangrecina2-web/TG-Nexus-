@@ -82,6 +82,13 @@
     try {
       answer = await requestAssistant(user, chat);
     } catch (error) {
+      const selectedModelId = String(chat.model || user.model || defaultModelForUser(user) || 'unselected').slice(0, 256);
+      console.error('AI provider request failed.', {
+        providerId: String(user.apiProviderId || 'custom').slice(0, 64),
+        modelId: selectedModelId,
+        httpStatus: Number.isInteger(Number(error && error.status)) ? Number(error.status) : null,
+        errorType: String(error && error.name || 'Error').slice(0, 64)
+      });
       const reason = sanitizeProviderError(error && error.message || t('Невідома помилка постачальника.', 'Unknown provider error.'));
       const elapsed = indicator.elapsedSeconds();
       const elapsedLabel = elapsed < 1 ? t('менше 1 с', 'under 1 sec') : formatElapsedDuration(elapsed, user.language);

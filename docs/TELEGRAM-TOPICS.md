@@ -56,6 +56,6 @@ The topic tests verify topic creation idempotency, per-chat topic isolation, per
 
 ## Per-chat model selection
 
-Open the model catalogue and use **Choose for chat**. Reply with exactly two lines: the model ID (or exact catalogue name) first, and the exact chat title second. The bot resolves the title to one existing internal chat and updates only that chat's \`model\` field. If the title is missing or ambiguous, no model is changed. The user's default model and all other chats remain unchanged.
+Open the model catalogue, press **Search**, enter a model name, open the matching result, then press **Use this model** on its details card. The bot sends the selected model in a separate information message and asks for only the exact chat title in a separate one-line reply. It updates only that chat's \`model\` field. The user's default model and all other chats remain unchanged. The general catalogue no longer has a separate "Choose for chat" button.
 
 A manual \`/model [ID]\` sent from a mapped chat topic also changes only that topic's chat. When the command is sent outside a mapped chat topic, the existing user-level default behavior is retained.

@@ -1705,14 +1705,16 @@ test('Telegram model catalogue assigns a model only to the explicitly named chat
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:model', userId, 500));
   const home = ctx.editedRichMessages.at(-1).richMessage;
   const homeButtons = home.blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
-  assert.ok(homeButtons.some((button) => button.callback_data === 'mc:assign'));
+  assert.equal(homeButtons.some((button) => button.callback_data === 'mc:assign'), false);
   assert.ok(homeButtons.some((button) => button.callback_data === 'mc:model:1'));
 
   await ctx.bot.handleCallbackQuery(callbackQuery('mc:model:1', userId, 500));
   const card = ctx.editedRichMessages.at(-1).richMessage;
   assert.ok(card.blocks.some((block) => block.type === 'buttons' &&
-    block.buttons.some((button) => button.callback_data === 'mc:assign')));
+    block.buttons.some((button) => button.callback_data === 'mc:assign-selected')));
 
+  // Exercise the old callback separately so an already displayed legacy card
+  // can still finish its in-flight two-line assignment.
   await ctx.bot.handleCallbackQuery(callbackQuery('mc:assign', userId, 500));
   const prompt = ctx.attempts.at(-1);
   assert.equal(prompt.options.reply_markup.force_reply, true);
@@ -2244,25 +2246,13 @@ test('Telegram AI uses the sandbox tool and receives the result from the connect
     /JavaScript выполнен на вашем устройстве: 42\./);
 });
 
-test('model selector assigns a model display name to the named chat without changing the active chat', async () => {
-  const ctx = makeBot({
-    fetchImpl: async () => ({
-      ok: true,
-      status: 200,
-      json: async () => ({
-        data: [
-          { id: 'test/model-a', name: 'Model A', context_length: 128000,
-            pricing: { prompt: '0', completion: '0' },
-            architecture: { input_modalities: ['text'] } },
-          { id: 'test/model-b', name: 'Model B', context_length: 256000,
-            pricing: { prompt: '0.000001', completion: '0.000002' },
-            architecture: { input_modalities: ['text', 'image'] } }
-        ]
-      })
-    })
-  });
+test('searching a model and selecting its card assigns it to one chat using only a separate chat-title reply', async () => {
+  const ctx = makeBot();
   const user = ctx.bot.store.getUser(123456);
   user.apiKey = 'valid-test-key';
+  user.apiBaseUrl = 'https://provider.example/v1';
+  user.apiProviderId = 'custom';
+  user.termsAcceptedVersion = '2026-12-02-v1';
   user.model = 'test/global-default';
   user.modelExplicit = true;
   user.chats = [
@@ -2270,33 +2260,75 @@ test('model selector assigns a model display name to the named chat without chan
     { id: 'active-chat', title: 'Active Chat', model: 'test/model-b', messages: [] }
   ];
   user.activeChatId = 'active-chat';
+  user.telegramTopics = {
+    welcome: null,
+    settings: 701,
+    chats: { 'research-chat': 702, 'active-chat': 703 }
+  };
   ctx.bot.store.save();
 
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:model'));
   const home = ctx.editedRichMessages.at(-1).richMessage;
-  assert.ok(home.blocks.some((block) => block.type === 'buttons' &&
-    block.buttons.some((button) => button.callback_data === 'mc:assign')));
-  assert.deepEqual(ctx.editedRichMessages.at(-1).replyMarkup, { inline_keyboard: [] });
+  assert.equal(home.blocks.some((block) => block.type === 'buttons' &&
+    block.buttons.some((button) => button.callback_data === 'mc:assign')), false);
+
+  await ctx.bot.handleCallbackQuery(callbackQuery('mc:search'));
+  const searchPrompt = ctx.attempts.at(-1);
+  assert.equal(searchPrompt.options.reply_markup.force_reply, true);
+  const searchReply = message('Model A', 123456, 503);
+  searchReply.reply_to_message = { message_id: searchPrompt.message_id };
+  await ctx.bot.handleMessage(searchReply);
+
+  const results = ctx.editedRichMessages.at(-1).richMessage;
+  assert.ok(results.blocks.some((block) => block.type === 'buttons' &&
+    block.buttons.some((button) => button.text.includes('Model A'))));
+  assert.equal(ctx.providerCalls.some((call) => String(call.url).endsWith('/chat/completions')), false);
 
   await ctx.bot.handleCallbackQuery(callbackQuery('mc:model:0'));
   const card = ctx.editedRichMessages.at(-1).richMessage;
-  assert.ok(card.blocks.some((block) => block.type === 'table'));
   assert.ok(card.blocks.some((block) => block.type === 'heading' && block.text === 'Model A'));
   assert.ok(card.blocks.some((block) => block.type === 'buttons' &&
-    block.buttons.some((button) => button.callback_data === 'mc:assign')));
+    block.buttons.some((button) => button.callback_data === 'mc:assign-selected')));
 
-  await ctx.bot.handleCallbackQuery(callbackQuery('mc:assign'));
-  const prompt = ctx.attempts.at(-1);
-  const reply = message('Model A\nResearch Chat', 123456, 502);
-  reply.reply_to_message = { message_id: prompt.message_id };
-  await ctx.bot.handleMessage(reply);
+  await ctx.bot.handleCallbackQuery(callbackQuery('mc:assign-selected'));
+  const instruction = ctx.attempts.at(-2);
+  const titlePrompt = ctx.attempts.at(-1);
+  assert.ok(instruction.text.includes('Model A'));
+  assert.equal(instruction.options.reply_markup, undefined);
+  assert.equal(titlePrompt.options.reply_markup.force_reply, true);
+  assert.equal(titlePrompt.text, 'Назва чату:');
+  assert.equal(titlePrompt.text.includes('Model A'), false);
+
+  const titleReply = message('Research Chat', 123456, 504);
+  titleReply.reply_to_message = { message_id: titlePrompt.message_id };
+  await ctx.bot.handleMessage(titleReply);
 
   const stored = ctx.bot.store.getUser(123456);
   assert.equal(stored.chats.find((chat) => chat.id === 'research-chat').model, 'test/model-a');
   assert.equal(stored.chats.find((chat) => chat.id === 'active-chat').model, 'test/model-b');
   assert.equal(stored.model, 'test/global-default');
   assert.equal(stored.activeChatId, 'active-chat');
+  assert.ok(ctx.sent.some((item) => item.text.includes('Research Chat') && item.text.includes('Model A')));
+
+  const chatMessage = message('Проверь выбранную модель', 123456, 505);
+  chatMessage.message_thread_id = 702;
+  assert.equal(ctx.bot.startUpdateWorker(async (update) => ctx.bot.handleMessage(update.message), {
+    concurrency: 1,
+    maxAttempts: 2
+  }), true);
+  try {
+    ctx.bot.enqueueUpdate({ update_id: 8050505, message: chatMessage });
+    await waitFor(() => ctx.bot.getWorkerStats().total === 0);
+    const request = ctx.providerCalls.find((call) => String(call.url).endsWith('/chat/completions'));
+    assert.ok(request, 'the selected chat should send a provider request');
+    assert.equal(JSON.parse(request.request.body).model, 'test/model-a');
+    assert.equal(ctx.bot.store.getUser(123456).chats.find((chat) => chat.id === 'active-chat').model, 'test/model-b');
+  } finally {
+    await ctx.bot.stopUpdateWorker({ timeoutMs: 1_000 });
+  }
 });
+
+
 
 test('model catalogue search uses ForceReply and does not forward the search phrase to the AI chat', async () => {
   const ctx = makeBot({
