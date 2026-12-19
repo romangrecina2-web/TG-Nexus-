@@ -2248,6 +2248,7 @@ test('Telegram AI uses the sandbox tool and receives the result from the connect
 
 test('searching a model and selecting its card assigns it to one chat using only a separate chat-title reply', async () => {
   const ctx = makeBot();
+  const user = ctx.bot.store.getUser(123456);
   user.apiKey = 'valid-test-key';
   user.apiBaseUrl = 'https://provider.example/v1';
   user.apiProviderId = 'custom';
