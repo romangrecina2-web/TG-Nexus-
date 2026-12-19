@@ -423,7 +423,7 @@
     }
 
     await sendTelegramMessage(message.chat.id,
-      uiText(user, 'Вибір моделі доступний у каталозі. Відкрийте його кнопкою нижче. Для ручного вибору за ID використовуйте /model [ID моделі].', 'Model selection is available in the catalogue. Open it using the button below. To select a model by ID, use /model [model ID].'),
+      uiText(user, 'Вибір моделі тепер доступний у загальному каталозі. Відкрийте його кнопкою нижче. Для ручного вибору за ID використовуйте /model [ID моделі].', 'Model selection is now available in the shared catalogue. Open it using the button below. To select a model by ID, use /model [model ID].'),
       {
         reply_markup: {
           inline_keyboard: [[
