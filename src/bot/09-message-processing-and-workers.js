@@ -304,7 +304,7 @@
         '/info — список команд',
         '/provider [ID] — вибрати API-постачальника',
         '/key [ключ] — зберегти API-ключ',
-        '/model [ID] — вибрати модель вручну; без аргументу відкрити каталог',
+        '/model [ID] — вибрати модель для цієї теми або модель за замовчуванням; без аргументу відкрити каталог',
         '/test — перевірити реальний запит до API',
         '/version — версія backend',
         '/settings — налаштування ШІ',
@@ -327,7 +327,7 @@
         '/info — list commands',
         '/provider [ID] — select an API provider',
         '/key [key] — save an API key',
-        '/model [ID] — select a model manually; without an argument, open the catalogue',
+        '/model [ID] — select a model for this topic or the default model; without an argument, open the catalogue',
         '/test — test a real API request',
         '/version — backend version',
         '/settings — AI settings',
@@ -587,7 +587,8 @@
         return true;
       }
       if (command === 'model') {
-        await handleModelCommand(message, user, parsed.args);
+        const topicChat = findChatByTelegramThread(user, message.message_thread_id);
+        await handleModelCommand(message, user, parsed.args, topicChat ? String(topicChat.id) : '');
         return true;
       }
       if (command === 'test') {
@@ -624,7 +625,7 @@
     try {
       const settingsCommands = new Set([
         'cancel', 'info', 'version', 'key', 'chat', 'add_chat', 'chat_equip', 'provider',
-        'model', 'test', 'settings', 'connectors', 'pro', 'mypro', 'promocode', 'paysupport',
+        'test', 'settings', 'connectors', 'pro', 'mypro', 'promocode', 'paysupport',
         'refund', 'promo_create', 'promo_disable', 'promo_list'
       ]);
       if (parsed && settingsCommands.has(parsed.name) && store.enabled) {

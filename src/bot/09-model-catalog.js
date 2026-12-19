@@ -343,9 +343,13 @@ function modelCatalogHomeRich(session, user) {
       modelCatalogButton(t('Усі результати', 'All results') + ' (' + models.length + ')', 'mc:all'),
       modelCatalogButton(t('Очистити пошук', 'Clear search'), 'mc:clear-search')
     ]));
+    blocks.push(modelCatalogBlocksButtons([
+      modelCatalogButton(t('Вибрати для чату', 'Choose for chat'), 'mc:assign', 'primary')
+    ]));
   } else {
     blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton(t('Усі моделі', 'All models') + ' (' + models.length + ')', 'mc:all')
+      modelCatalogButton(t('Усі моделі', 'All models') + ' (' + models.length + ')', 'mc:all'),
+      modelCatalogButton(t('Вибрати для чату', 'Choose for chat'), 'mc:assign', 'primary')
     ]));
   }
   if (session.providerId === 'nvidia') {
@@ -511,12 +515,12 @@ function modelCatalogCardRich(model, user, selected = false, note = '') {
   if (note) blocks.push(modelCatalogBlocksParagraph(note));
   if (selected) {
     blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton('✓ ' + t('Модель вибрано', 'Model selected'), 'mc:choose', 'success'),
+      modelCatalogButton('✓ ' + t('Модель призначено', 'Model assigned'), 'mc:home', 'success'),
       modelCatalogButton('← ' + t('Повернутися до каталогу', 'Back to catalogue'), 'mc:home')
     ]));
   } else {
     blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton(t('Вибрати модель', 'Select model'), 'mc:choose', 'success'),
+      modelCatalogButton(t('Вибрати для чату', 'Choose for chat'), 'mc:assign', 'success'),
       modelCatalogButton('← ' + t('Назад до моделей', 'Back to models'), 'mc:all')
     ]));
   }
@@ -722,18 +726,23 @@ async function requestModelCatalogSearch(message, user, session, mode = 'search'
   saveModelCatalogState(user, session);
   const selectedProviderLabel = currentProviderName(user) + ' (' + settingsApiEndpointLabel(user) + ')';
   const promptText = promptOverride || (
-    mode === 'manual'
-      ? t('Надішліть ID моделі одним повідомленням. Для скасування використайте /cancel.', 'Send the model ID in one message. Use /cancel to cancel.')
-      : mode === 'key'
-        ? t('Надішліть API-ключ для вибраного постачальника: ', 'Send the API key for the selected provider: ') + selectedProviderLabel +
-          t('. Перед надсиланням перевірте, що ключ виданий саме цим сервісом. Після отримання повідомлення з ключем буде видалено. Для скасування використайте /cancel.',
-            '. Make sure the key was issued by this provider. The message containing the key will be deleted after it is received. Use /cancel to cancel.')
-        : t('Надішліть назву або ID моделі для пошуку. Для скасування використайте /cancel.', 'Send a model name or ID to search. Use /cancel to cancel.')
+    mode === 'assign'
+      ? t(
+        'Введіть ID або точну назву моделі на першому рядку, а точну назву чату — на наступному рядку. Надішліть саме два рядки.\nПриклад:\ntest/model-b\nРобочий чат\nДля скасування використайте /cancel.',
+        'Enter the model ID or exact model name on the first line, and the exact chat name on the next line. Send two separate lines.\nExample:\ntest/model-b\nWork chat\nUse /cancel to cancel.'
+      )
+      : mode === 'manual'
+        ? t('Надішліть ID моделі одним повідомленням. Для скасування використайте /cancel.', 'Send the model ID in one message. Use /cancel to cancel.')
+        : mode === 'key'
+          ? t('Надішліть API-ключ для вибраного постачальника: ', 'Send the API key for the selected provider: ') + selectedProviderLabel +
+            t('. Перед надсиланням перевірте, що ключ виданий саме цим сервісом. Після отримання повідомлення з ключем буде видалено. Для скасування використайте /cancel.',
+              '. Make sure the key was issued by this provider. The message containing the key will be deleted after it is received. Use /cancel to cancel.')
+          : t('Надішліть назву або ID моделі для пошуку. Для скасування використайте /cancel.', 'Send a model name or ID to search. Use /cancel to cancel.')
   );
   const prompt = await sendTelegramMessage(message.chat.id, promptText, {
     reply_markup: {
       force_reply: true,
-      input_field_placeholder: mode === 'key' ? 'API-ключ' : mode === 'manual' ? t('ID моделі', 'Model ID') : t('Назва або ID моделі', 'Model name or ID')
+      input_field_placeholder: mode === 'assign' ? t('Модель на 1-му рядку, чат на 2-му', 'Model on line 1, chat on line 2') : mode === 'key' ? 'API-ключ' : mode === 'manual' ? t('ID моделі', 'Model ID') : t('Назва або ID моделі', 'Model name or ID')
     }
   });
   const pending = {
@@ -760,13 +769,21 @@ async function requestModelCatalogSearch(message, user, session, mode = 'search'
   trimModelCatalogSessions();
 }
 
-function selectCatalogModel(user, modelId) {
+function selectCatalogModel(user, modelId, targetChatId = '') {
+  const scopedChatId = String(targetChatId || '').trim();
+  const chat = scopedChatId
+    ? (Array.isArray(user.chats) ? user.chats.find((item) => item && String(item.id) === scopedChatId) : null)
+    : activeChat(user);
+  if (scopedChatId && !chat) throw new Error('The requested chat was not found.');
+
   const previousModel = user.model;
   const previousExplicit = user.modelExplicit;
-  const chat = activeChat(user);
   const previousChatModel = chat && chat.model;
-  user.model = modelId;
-  user.modelExplicit = true;
+  const previousChatUpdatedAt = chat && chat.updatedAt;
+  if (!scopedChatId) {
+    user.model = modelId;
+    user.modelExplicit = true;
+  }
   if (chat) {
     chat.model = modelId;
     chat.updatedAt = Date.now();
@@ -774,11 +791,17 @@ function selectCatalogModel(user, modelId) {
   try {
     store.save();
   } catch (error) {
-    user.model = previousModel;
-    user.modelExplicit = previousExplicit;
-    if (chat) chat.model = previousChatModel;
+    if (!scopedChatId) {
+      user.model = previousModel;
+      user.modelExplicit = previousExplicit;
+    }
+    if (chat) {
+      chat.model = previousChatModel;
+      chat.updatedAt = previousChatUpdatedAt;
+    }
     throw error;
   }
+  return chat;
 }
 
 async function handlePendingModelCatalogReply(message, user, text) {
@@ -925,6 +948,95 @@ async function handlePendingModelCatalogReply(message, user, text) {
     session.manualOnly = false;
     prepareModelCatalogView(session);
     saveModelCatalogState(user, session);
+    await editModelCatalogMessage(session, modelCatalogHomeRich(session, user));
+    return true;
+  }
+
+  if (pending.mode === 'assign') {
+    const input = String(text || '').trim();
+    const separator = input.indexOf('|');
+    const lines = input.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    let modelInput = '';
+    let chatName = '';
+
+    if (separator > 0 && separator < input.length - 1) {
+      modelInput = input.slice(0, separator).trim();
+      chatName = input.slice(separator + 1).trim();
+    } else if (lines.length === 2) {
+      [modelInput, chatName] = lines;
+    }
+
+    const retryAssignment = async (reason) => {
+      if (reason) await sendText(message.chat.id, reason);
+      await requestModelCatalogSearch(message, user, session, 'assign');
+      return true;
+    };
+    if (!modelInput || !chatName || input.length > 600 ||
+        modelInput.length > 256 || chatName.length > 100) {
+      return await retryAssignment(t(
+        'Невірний формат. Введіть ID моделі на першому рядку, а назву чату — на другому.',
+        'Invalid format. Enter the model ID on the first line and the chat name on the second.'
+      ));
+    }
+
+    const normalizeName = (value) => String(value || '').normalize('NFKC').trim().toLocaleLowerCase();
+    const matchingChats = (Array.isArray(user.chats) ? user.chats : [])
+      .filter((chat) => chat && normalizeName(chat.title) === normalizeName(chatName));
+    if (matchingChats.length !== 1) {
+      const explanation = matchingChats.length > 1
+        ? t('Знайдено кілька чатів із такою назвою. Вкажіть унікальну назву.', 'Several chats have that name. Enter a unique title.')
+        : t('Чат із такою назвою не знайдено. Перевірте назву командою /chat.', 'No chat with that title was found. Check the title with /chat.');
+      return await retryAssignment(explanation + '\n' + chatListText(user));
+    }
+
+    const records = Array.isArray(session.models) ? session.models : [];
+    const normalizedModelInput = normalizeName(modelInput);
+    const idMatches = records.filter((model) =>
+      model && typeof model.id === 'string' && normalizeName(model.id) === normalizedModelInput);
+    const nameMatches = records.filter((model) =>
+      model && typeof model.name === 'string' && normalizeName(model.name) === normalizedModelInput);
+
+    let modelId = '';
+    let displayModelName = modelInput;
+    if (idMatches.length === 1) {
+      modelId = idMatches[0].id;
+      displayModelName = idMatches[0].name || idMatches[0].id;
+    } else if (idMatches.length > 1 || nameMatches.length > 1) {
+      return await retryAssignment(t(
+        'Модель має неоднозначну назву. Введіть точний ID моделі з каталогу.',
+        'The model name is ambiguous. Enter its exact ID from the catalogue.'
+      ));
+    } else if (nameMatches.length === 1) {
+      modelId = nameMatches[0].id;
+      displayModelName = nameMatches[0].name || nameMatches[0].id;
+    } else if (!looksLikeApiKey(modelInput) && !/\s/.test(modelInput)) {
+      modelId = modelInput;
+    }
+
+    if (!modelId) {
+      return await retryAssignment(t(
+        'Не вдалося визначити модель. Введіть її точний ID або назву з каталогу.',
+        'Could not identify the model. Enter its exact ID or a name from the catalogue.'
+      ));
+    }
+
+    let selectedChat;
+    try {
+      selectedChat = selectCatalogModel(user, modelId, String(matchingChats[0].id));
+    } catch {
+      await sendText(message.chat.id, t(
+        'Не вдалося зберегти модель для вказаного чату. Модель за замовчуванням та інші чати не змінено.',
+        'Could not save the model for that chat. The default model and other chats were not changed.'
+      ));
+      return true;
+    }
+
+    session.selected = null;
+    saveModelCatalogState(user, session);
+    await sendText(message.chat.id,
+      t('Модель «', 'Model “') + displayModelName +
+      t('» призначено чату «', '” was assigned to chat “') + selectedChat.title +
+      t('». Модель за замовчуванням та інші чати не змінено.', '”. The default model and other chats were not changed.'));
     await editModelCatalogMessage(session, modelCatalogHomeRich(session, user));
     return true;
   }
@@ -1133,15 +1245,8 @@ async function handleModelCatalogCallback(query, user, data) {
       await editModelCatalogMessage(session, modelCatalogCardRich(details, user, false));
       return true;
     }
-    if (data === 'mc:choose') {
-      if (!session.selected || !session.selected.id) {
-        await safeAnswerCallback(query.id, 'Сначала откройте карточку модели.');
-        return true;
-      }
-      selectCatalogModel(user, session.selected.id);
-      saveModelCatalogState(user, session);
-      await editModelCatalogMessage(session, modelCatalogCardRich(session.selected, user, true,
-        'Модель установлена для текущего чата.'));
+    if (data === 'mc:assign' || data === 'mc:choose') {
+      await requestModelCatalogSearch(message, user, session, 'assign');
       return true;
     }
     await safeAnswerCallback(query.id, 'Эта кнопка устарела. Откройте каталог заново.');

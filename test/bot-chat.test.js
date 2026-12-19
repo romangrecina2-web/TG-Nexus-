@@ -1687,22 +1687,49 @@ test('model catalogue sends valid Bot API 10.3 rich-message blocks and in-messag
   assert.deepEqual(edit.payload.reply_markup, { inline_keyboard: [] });
 });
 
-test('Telegram model catalogue shows rich model buttons and saves the selected model', async () => {
+test('Telegram model catalogue assigns a model only to the explicitly named chat', async () => {
   const ctx = makeBot();
-  await ctx.bot.setApiKey(123456, 'valid-key', 'https://provider.example/v1');
-  await ctx.bot.handleMessage(message('/settings'));
-  await ctx.bot.handleCallbackQuery(callbackQuery('tn:model'));
+  const userId = 123456;
+  await ctx.bot.setApiKey(userId, 'valid-key', 'https://provider.example/v1');
+
+  const user = ctx.bot.store.getUser(userId);
+  user.model = 'test/global-default';
+  user.modelExplicit = true;
+  user.chats = [
+    { id: 'chat-one', title: 'First Chat', model: 'test/model-a', messages: [] },
+    { id: 'chat-two', title: 'Second Chat', model: 'test/model-a', messages: [] }
+  ];
+  user.activeChatId = 'chat-one';
+  ctx.bot.store.save();
+
+  await ctx.bot.handleCallbackQuery(callbackQuery('tn:model', userId, 500));
   const home = ctx.editedRichMessages.at(-1).richMessage;
-  assert.ok(home.blocks.some((block) => block.type === 'buttons' &&
-    block.buttons.some((button) => button.callback_data === 'mc:model:1')));
-  await ctx.bot.handleCallbackQuery(callbackQuery('mc:model:1', 123456, 500));
-  assert.ok(ctx.editedRichMessages.at(-1).richMessage.blocks.some((block) =>
-    block.type === 'buttons' && block.buttons.some((button) => button.callback_data === 'mc:choose')));
-  await ctx.bot.handleCallbackQuery(callbackQuery('mc:choose', 123456, 500));
-  assert.equal(ctx.bot.getSyncState(123456).model, 'test/model-b');
+  const homeButtons = home.blocks.filter((block) => block.type === 'buttons').flatMap((block) => block.buttons);
+  assert.ok(homeButtons.some((button) => button.callback_data === 'mc:assign'));
+  assert.ok(homeButtons.some((button) => button.callback_data === 'mc:model:1'));
+
+  await ctx.bot.handleCallbackQuery(callbackQuery('mc:model:1', userId, 500));
+  const card = ctx.editedRichMessages.at(-1).richMessage;
+  assert.ok(card.blocks.some((block) => block.type === 'buttons' &&
+    block.buttons.some((button) => button.callback_data === 'mc:assign')));
+
+  await ctx.bot.handleCallbackQuery(callbackQuery('mc:assign', userId, 500));
+  const prompt = ctx.attempts.at(-1);
+  assert.equal(prompt.options.reply_markup.force_reply, true);
+  assert.ok(prompt.text.includes('першому рядку'));
+  assert.ok(prompt.text.includes('наступному рядку'));
+
+  const reply = message('test/model-b\nSecond Chat', userId, 501);
+  reply.reply_to_message = { message_id: prompt.message_id };
+  await ctx.bot.handleMessage(reply);
+
+  const updated = ctx.bot.store.getUser(userId);
+  assert.equal(updated.chats.find((chat) => chat.id === 'chat-one').model, 'test/model-a');
+  assert.equal(updated.chats.find((chat) => chat.id === 'chat-two').model, 'test/model-b');
+  assert.equal(updated.model, 'test/global-default');
+  assert.equal(updated.activeChatId, 'chat-one');
+  assert.ok(ctx.sent.some((item) => item.text.includes('Second Chat') && item.text.includes('test/model-b')));
 });
-
-
 
 test('NVIDIA model catalogue reads Free Endpoint labels from NGC and filters exact model IDs', async () => {
   const ctx = makeBot({
@@ -2217,9 +2244,9 @@ test('Telegram AI uses the sandbox tool and receives the result from the connect
     /JavaScript выполнен на вашем устройстве: 42\./);
 });
 
-test('model selector opens a rich catalogue and selects a model into the active settings', async () => {
+test('model selector assigns a model display name to the named chat without changing the active chat', async () => {
   const ctx = makeBot({
-    fetchImpl: async (url) => ({
+    fetchImpl: async () => ({
       ok: true,
       status: 200,
       json: async () => ({
@@ -2236,13 +2263,19 @@ test('model selector opens a rich catalogue and selects a model into the active 
   });
   const user = ctx.bot.store.getUser(123456);
   user.apiKey = 'valid-test-key';
+  user.model = 'test/global-default';
+  user.modelExplicit = true;
+  user.chats = [
+    { id: 'research-chat', title: 'Research Chat', model: 'test/model-b', messages: [] },
+    { id: 'active-chat', title: 'Active Chat', model: 'test/model-b', messages: [] }
+  ];
+  user.activeChatId = 'active-chat';
   ctx.bot.store.save();
 
   await ctx.bot.handleCallbackQuery(callbackQuery('tn:model'));
-  assert.ok(ctx.editedRichMessages.length >= 1);
   const home = ctx.editedRichMessages.at(-1).richMessage;
   assert.ok(home.blocks.some((block) => block.type === 'buttons' &&
-    block.buttons.some((button) => button.callback_data === 'mc:model:0')));
+    block.buttons.some((button) => button.callback_data === 'mc:assign')));
   assert.deepEqual(ctx.editedRichMessages.at(-1).replyMarkup, { inline_keyboard: [] });
 
   await ctx.bot.handleCallbackQuery(callbackQuery('mc:model:0'));
@@ -2250,12 +2283,19 @@ test('model selector opens a rich catalogue and selects a model into the active 
   assert.ok(card.blocks.some((block) => block.type === 'table'));
   assert.ok(card.blocks.some((block) => block.type === 'heading' && block.text === 'Model A'));
   assert.ok(card.blocks.some((block) => block.type === 'buttons' &&
-    block.buttons.some((button) => button.callback_data === 'mc:choose')));
+    block.buttons.some((button) => button.callback_data === 'mc:assign')));
 
-  await ctx.bot.handleCallbackQuery(callbackQuery('mc:choose'));
-  assert.equal(ctx.bot.store.getUser(123456).model, 'test/model-a');
-  assert.ok(ctx.editedRichMessages.at(-1).richMessage.blocks.some((block) =>
-    block.type === 'paragraph' && block.text.includes('установлена')));
+  await ctx.bot.handleCallbackQuery(callbackQuery('mc:assign'));
+  const prompt = ctx.attempts.at(-1);
+  const reply = message('Model A\nResearch Chat', 123456, 502);
+  reply.reply_to_message = { message_id: prompt.message_id };
+  await ctx.bot.handleMessage(reply);
+
+  const stored = ctx.bot.store.getUser(123456);
+  assert.equal(stored.chats.find((chat) => chat.id === 'research-chat').model, 'test/model-a');
+  assert.equal(stored.chats.find((chat) => chat.id === 'active-chat').model, 'test/model-b');
+  assert.equal(stored.model, 'test/global-default');
+  assert.equal(stored.activeChatId, 'active-chat');
 });
 
 test('model catalogue search uses ForceReply and does not forward the search phrase to the AI chat', async () => {
@@ -3242,3 +3282,33 @@ test('web search tool is removed after its per-answer budget so the model can fi
 
 test('NaraRouter catalogue uses authorised models and separate public pricing',async()=>{const calls=[];const ctx=makeBot({fetchImpl:async(url,req)=>{const a=String(url);calls.push({a,h:req&&req.headers||{}});if(a==='https://router.bynara.id/v1/models')return{ok:true,status:200,json:async()=>({data:[{id:'glm-flash'},{id:'paid'}]})};if(a==='https://router.bynara.id/api/pricing')return{ok:true,status:200,json:async()=>({data:[{alias:'glm-flash',display_name:'GLM Flash',is_free:true,input_credit_per_1k:.55714189,output_credit_per_1k:1.82},{alias:'paid',is_free:false,input_credit_per_1k:1.25,output_credit_per_1k:2.5},{alias:'unauthorized',display_name:'Must not appear',is_free:true}]})};throw Error('Unexpected '+a);}});await ctx.bot.setApiKey(123456,'sk-nry-test-key-12345678901234567890','https://router.bynara.id/v1');await ctx.bot.handleCallbackQuery(callbackQuery('tn:model'));const home=ctx.editedRichMessages.at(-1).richMessage,bs=home.blocks.filter(x=>x.type==='buttons').flatMap(x=>x.buttons);assert.ok(bs.some(x=>x.callback_data==='mc:model:0'));assert.ok(bs.some(x=>x.callback_data==='mc:model:1'));assert.equal(JSON.stringify(home).includes('Must not appear'),false);assert.ok(home.blocks.some(x=>x.type==='paragraph'&&/Бесплатные модели: 1/.test(x.text)));assert.equal(calls.find(x=>x.a.endsWith('/v1/models')).h.Authorization,'Bearer sk-nry-test-key-12345678901234567890');assert.equal(calls.find(x=>x.a.endsWith('/api/pricing')).h.Authorization,undefined);await ctx.bot.handleCallbackQuery(callbackQuery('mc:model:0'));const card=JSON.stringify(ctx.editedRichMessages.at(-1).richMessage);assert.ok(card.includes('Rp 557'));assert.ok(card.includes('Rp 1'));await ctx.bot.handleCallbackQuery(callbackQuery('mc:filters'));let f=ctx.editedRichMessages.at(-1).richMessage.blocks.filter(x=>x.type==='buttons').flatMap(x=>x.buttons);assert.ok(f.some(x=>x.callback_data==='mc:toggle:free'));await ctx.bot.handleCallbackQuery(callbackQuery('mc:toggle:free'));await ctx.bot.handleCallbackQuery(callbackQuery('mc:all'));assert.ok(ctx.editedRichMessages.at(-1).richMessage.blocks.some(x=>x.type==='paragraph'&&/Знайдено: 1/.test(x.text)));});
 test('NaraRouter pricing failure keeps authorized models visible and disables Free filter',async()=>{const ctx=makeBot({fetchImpl:async(url)=>{if(String(url)==='https://router.bynara.id/v1/models')return{ok:true,status:200,json:async()=>({data:[{id:'still-authorized'}]})};if(String(url)==='https://router.bynara.id/api/pricing')throw Error('temporary');throw Error('Unexpected '+url);}});await ctx.bot.setApiKey(123457,'sk-nry-test-key-12345678901234567890','https://router.bynara.id/v1');await ctx.bot.handleCallbackQuery(callbackQuery('tn:model',123457));const home=ctx.editedRichMessages.at(-1).richMessage,bs=home.blocks.filter(x=>x.type==='buttons').flatMap(x=>x.buttons);assert.ok(bs.some(x=>x.callback_data==='mc:model:0'));await ctx.bot.handleCallbackQuery(callbackQuery('mc:filters',123457));const fs=ctx.editedRichMessages.at(-1).richMessage.blocks.filter(x=>x.type==='buttons').flatMap(x=>x.buttons);assert.equal(fs.some(x=>x.callback_data==='mc:toggle:free'),false);});
+
+
+test('/model command from a Telegram chat topic changes only that chat', async () => {
+  const ctx = makeBot();
+  const userId = 654421;
+  const user = ctx.bot.store.getUser(userId);
+  user.model = 'test/global-default';
+  user.modelExplicit = true;
+  user.chats = [
+    { id: 'chat-one', title: 'Chat 1', model: 'test/model-a', messages: [] },
+    { id: 'chat-two', title: 'Chat 2', model: 'test/model-a', messages: [] }
+  ];
+  user.activeChatId = 'chat-two';
+  user.telegramTopics = {
+    welcome: null,
+    settings: 701,
+    chats: { 'chat-one': 702, 'chat-two': 703 }
+  };
+  ctx.bot.store.save();
+
+  const command = message('/model test/manual-model', userId, 520);
+  command.message_thread_id = 702;
+  await ctx.bot.handleMessage(command);
+
+  const stored = ctx.bot.store.getUser(userId);
+  assert.equal(stored.chats.find((chat) => chat.id === 'chat-one').model, 'test/manual-model');
+  assert.equal(stored.chats.find((chat) => chat.id === 'chat-two').model, 'test/model-a');
+  assert.equal(stored.model, 'test/global-default');
+  assert.equal(stored.activeChatId, 'chat-two');
+});

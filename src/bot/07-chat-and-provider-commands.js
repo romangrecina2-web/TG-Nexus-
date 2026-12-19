@@ -394,10 +394,9 @@
       : provider.name + uiText(user, ' уже вибрано. Перевірте або додайте ключ командою /key, а модель — командою /model.', ' is already selected. Check or add a key with /key and choose a model with /model.'));
   }
 
-  async function handleModelCommand(message, user, args) {
-    // An explicit model ID is a manual selection. Do not make it depend on
-    // the provider's optional /models catalogue: several APIs omit it or
-    // expose a catalogue that is temporarily unavailable.
+  async function handleModelCommand(message, user, args, targetChatId = '') {
+    // An explicit model ID does not depend on the provider's optional /models
+    // catalogue. A command from a mapped topic targets only that chat.
     if (args) {
       const manualModel = String(args).trim();
       if (!manualModel || manualModel.length > 256 || /\s/.test(manualModel)) {
@@ -406,22 +405,25 @@
       }
 
       clearModelCatalogState(user, true);
-      user.model = manualModel;
-      user.modelExplicit = true;
-      const manualChat = activeChat(user);
-      if (manualChat) {
-        manualChat.model = manualModel;
-        manualChat.updatedAt = Date.now();
+      const targetChat = targetChatId
+        ? (Array.isArray(user.chats) ? user.chats.find((chat) => chat && String(chat.id) === String(targetChatId)) : null)
+        : null;
+      if (targetChatId && !targetChat) {
+        await sendText(message.chat.id, uiText(user, 'Не вдалося знайти чат цієї теми. Модель не змінено.', 'Could not find the chat for this topic. The model was not changed.'));
+        return;
       }
-      store.save();
+      const selectedChat = selectCatalogModel(user, manualModel, targetChatId);
+      const targetLabel = targetChatId && selectedChat
+        ? uiText(user, ' для чату «', ' for chat “') + selectedChat.title + '»'
+        : '';
       await sendText(message.chat.id,
-        uiText(user, 'Модель вибрано вручну: ', 'Model selected manually: ') + manualModel + '.\n' +
+        uiText(user, 'Модель вибрано вручну', 'Model selected manually') + targetLabel + ': ' + manualModel + '.\n' +
         uiText(user, 'Тепер виконайте /test, щоб перевірити доступ і сумісність.', 'Now run /test to verify access and compatibility.'));
       return;
     }
 
     await sendTelegramMessage(message.chat.id,
-      uiText(user, 'Вибір моделі тепер доступний у загальному каталозі. Відкрийте його кнопкою нижче. Для ручного вибору за ID використовуйте /model [ID моделі].', 'Model selection is now available in the shared catalogue. Open it using the button below. To select a model by ID, use /model [model ID].'),
+      uiText(user, 'Вибір моделі доступний у каталозі. Відкрийте його кнопкою нижче. Для ручного вибору за ID використовуйте /model [ID моделі].', 'Model selection is available in the catalogue. Open it using the button below. To select a model by ID, use /model [model ID].'),
       {
         reply_markup: {
           inline_keyboard: [[
