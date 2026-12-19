@@ -5799,6 +5799,13 @@ async function handlePromoListCommand(chatId, userId) {
     try {
       answer = await requestAssistant(user, chat);
     } catch (error) {
+      const selectedModelId = String(chat.model || user.model || defaultModelForUser(user) || 'unselected').slice(0, 256);
+      console.error('AI provider request failed.', {
+        providerId: String(user.apiProviderId || 'custom').slice(0, 64),
+        modelId: selectedModelId,
+        httpStatus: Number.isInteger(Number(error && error.status)) ? Number(error.status) : null,
+        errorType: String(error && error.name || 'Error').slice(0, 64)
+      });
       const reason = sanitizeProviderError(error && error.message || t('Невідома помилка постачальника.', 'Unknown provider error.'));
       const elapsed = indicator.elapsedSeconds();
       const elapsedLabel = elapsed < 1 ? t('менше 1 с', 'under 1 sec') : formatElapsedDuration(elapsed, user.language);
@@ -6950,13 +6957,9 @@ function modelCatalogHomeRich(session, user) {
       modelCatalogButton(t('Усі результати', 'All results') + ' (' + models.length + ')', 'mc:all'),
       modelCatalogButton(t('Очистити пошук', 'Clear search'), 'mc:clear-search')
     ]));
-    blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton(t('Вибрати для чату', 'Choose for chat'), 'mc:assign', 'primary')
-    ]));
   } else {
     blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton(t('Усі моделі', 'All models') + ' (' + models.length + ')', 'mc:all'),
-      modelCatalogButton(t('Вибрати для чату', 'Choose for chat'), 'mc:assign', 'primary')
+      modelCatalogButton(t('Усі моделі', 'All models') + ' (' + models.length + ')', 'mc:all')
     ]));
   }
   if (session.providerId === 'nvidia') {
@@ -7127,7 +7130,7 @@ function modelCatalogCardRich(model, user, selected = false, note = '') {
     ]));
   } else {
     blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton(t('Вибрати для чату', 'Choose for chat'), 'mc:assign', 'success'),
+      modelCatalogButton(t('Використати цю модель', 'Use this model'), 'mc:assign-selected', 'success'),
       modelCatalogButton('← ' + t('Назад до моделей', 'Back to models'), 'mc:all')
     ]));
   }
@@ -7330,26 +7333,52 @@ async function openModelCatalog(query, user) {
 
 async function requestModelCatalogSearch(message, user, session, mode = 'search', promptOverride = '') {
   const t = (uk, en) => uiText(user, uk, en);
+  const isSelectedModelAssignment = mode === 'assign-selected';
+  const selectedModel = isSelectedModelAssignment && session.selected && typeof session.selected.id === 'string'
+    ? session.selected
+    : null;
+  if (isSelectedModelAssignment && (!selectedModel || !selectedModel.id.trim())) {
+    throw new Error(t('Спочатку виберіть модель у результатах пошуку.', 'Select a model from the search results first.'));
+  }
+
   saveModelCatalogState(user, session);
   const selectedProviderLabel = currentProviderName(user) + ' (' + settingsApiEndpointLabel(user) + ')';
+  if (isSelectedModelAssignment) {
+    await sendText(
+      message.chat.id,
+      t('Знайдено модель: ', 'Model found: ') + (selectedModel.name || selectedModel.id) +
+        '.\n' + t('Щоб призначити її, надішліть назву потрібного чату в наступному повідомленні.', 'To assign it, send the target chat title in the next message.')
+    );
+  }
+
   const promptText = promptOverride || (
-    mode === 'assign'
-      ? t(
-        'Введіть ID або точну назву моделі на першому рядку, а точну назву чату — на наступному рядку. Надішліть саме два рядки.\nПриклад:\ntest/model-b\nРобочий чат\nДля скасування використайте /cancel.',
-        'Enter the model ID or exact model name on the first line, and the exact chat name on the next line. Send two separate lines.\nExample:\ntest/model-b\nWork chat\nUse /cancel to cancel.'
-      )
-      : mode === 'manual'
-        ? t('Надішліть ID моделі одним повідомленням. Для скасування використайте /cancel.', 'Send the model ID in one message. Use /cancel to cancel.')
-        : mode === 'key'
-          ? t('Надішліть API-ключ для вибраного постачальника: ', 'Send the API key for the selected provider: ') + selectedProviderLabel +
-            t('. Перед надсиланням перевірте, що ключ виданий саме цим сервісом. Після отримання повідомлення з ключем буде видалено. Для скасування використайте /cancel.',
-              '. Make sure the key was issued by this provider. The message containing the key will be deleted after it is received. Use /cancel to cancel.')
-          : t('Надішліть назву або ID моделі для пошуку. Для скасування використайте /cancel.', 'Send a model name or ID to search. Use /cancel to cancel.')
+    isSelectedModelAssignment
+      ? t('Назва чату:', 'Chat title:')
+      : mode === 'assign'
+        ? t(
+          'Введіть ID або точну назву моделі на першому рядку, а точну назву чату — на наступному рядку. Надішліть саме два рядки.\nПриклад:\ntest/model-b\nРобочий чат\nДля скасування використайте /cancel.',
+          'Enter the model ID or exact model name on the first line, and the exact chat name on the next line. Send two separate lines.\nExample:\ntest/model-b\nWork chat\nUse /cancel to cancel.'
+        )
+        : mode === 'manual'
+          ? t('Надішліть ID моделі одним повідомленням. Для скасування використайте /cancel.', 'Send the model ID in one message. Use /cancel to cancel.')
+          : mode === 'key'
+            ? t('Надішліть API-ключ для вибраного постачальника: ', 'Send the API key for the selected provider: ') + selectedProviderLabel +
+              t('. Перед надсиланням перевірте, що ключ виданий саме цим сервісом. Після отримання повідомлення з ключем буде видалено. Для скасування використайте /cancel.',
+                '. Make sure the key was issued by this provider. The message containing the key will be deleted after it is received. Use /cancel to cancel.')
+            : t('Надішліть назву або ID моделі для пошуку. Для скасування використайте /cancel.', 'Send a model name or ID to search. Use /cancel to cancel.')
   );
   const prompt = await sendTelegramMessage(message.chat.id, promptText, {
     reply_markup: {
       force_reply: true,
-      input_field_placeholder: mode === 'assign' ? t('Модель на 1-му рядку, чат на 2-му', 'Model on line 1, chat on line 2') : mode === 'key' ? 'API-ключ' : mode === 'manual' ? t('ID моделі', 'Model ID') : t('Назва або ID моделі', 'Model name or ID')
+      input_field_placeholder: isSelectedModelAssignment
+        ? t('Точна назва чату', 'Exact chat title')
+        : mode === 'assign'
+          ? t('Модель на 1-му рядку, чат на 2-му', 'Model on line 1, chat on line 2')
+          : mode === 'key'
+            ? 'API-ключ'
+            : mode === 'manual'
+              ? t('ID моделі', 'Model ID')
+              : t('Назва або ID моделі', 'Model name or ID')
     }
   });
   const pending = {
@@ -7357,6 +7386,11 @@ async function requestModelCatalogSearch(message, user, session, mode = 'search'
     chatId: Number(message.chat.id),
     promptMessageId: Number(prompt && prompt.message_id),
     menuMessageId: Number(session.messageId),
+    ...(isSelectedModelAssignment ? {
+      modelId: String(selectedModel.id),
+      modelName: String(selectedModel.name || selectedModel.id),
+      providerId: String(session.providerId || '')
+    } : {}),
     createdAt: Date.now(),
     expiresAt: Date.now() + MODEL_CATALOG_SEARCH_TTL
   };
@@ -7555,6 +7589,71 @@ async function handlePendingModelCatalogReply(message, user, text) {
     session.manualOnly = false;
     prepareModelCatalogView(session);
     saveModelCatalogState(user, session);
+    await editModelCatalogMessage(session, modelCatalogHomeRich(session, user));
+    return true;
+  }
+
+  if (pending.mode === 'assign-selected') {
+    const chatName = String(text || '').trim();
+    const modelId = String(pending.modelId || session.selected && session.selected.id || '').trim();
+    const modelName = String(pending.modelName || session.selected && (session.selected.name || session.selected.id) || modelId).trim();
+    const retryAssignment = async (reason) => {
+      if (reason) await sendText(message.chat.id, reason);
+      if (session.selected && session.selected.id === modelId) {
+        await requestModelCatalogSearch(message, user, session, 'assign-selected');
+      } else {
+        await sendText(message.chat.id, t(
+          'Картка вибраної моделі застаріла. Знайдіть модель у каталозі ще раз.',
+          'The selected model card is outdated. Find the model in the catalogue again.'
+        ));
+      }
+      return true;
+    };
+
+    if (!modelId || modelId.length > 256 || /\s/.test(modelId) ||
+        pending.providerId && pending.providerId !== String(session.providerId || '')) {
+      await sendText(message.chat.id, t(
+        'Вибрана модель або постачальник змінилися. Знайдіть модель у каталозі ще раз.',
+        'The selected model or provider has changed. Find the model in the catalogue again.'
+      ));
+      return true;
+    }
+    if (!chatName || chatName.length > 100 || /[\r\n]/.test(chatName)) {
+      return await retryAssignment(t(
+        'Надішліть лише точну назву чату одним рядком.',
+        'Send only the exact chat title on one line.'
+      ));
+    }
+
+    const normalizeName = (value) => String(value || '').normalize('NFKC').trim().toLocaleLowerCase();
+    const matchingChats = (Array.isArray(user.chats) ? user.chats : [])
+      .filter((chat) => chat && normalizeName(chat.title) === normalizeName(chatName));
+    if (matchingChats.length !== 1) {
+      const explanation = matchingChats.length > 1
+        ? t('Знайдено кілька чатів із такою назвою. Вкажіть унікальну назву.', 'Several chats have that title. Enter a unique title.')
+        : t('Чат із такою назвою не знайдено. Перевірте список командою /chat.', 'No chat with that title was found. Check the list with /chat.');
+      return await retryAssignment(explanation + '\n' + chatListText(user));
+    }
+
+    let selectedChat;
+    try {
+      selectedChat = selectCatalogModel(user, modelId, String(matchingChats[0].id));
+    } catch {
+      await sendText(message.chat.id, t(
+        'Не вдалося зберегти модель для вказаного чату. Модель за замовчуванням та інші чати не змінено.',
+        'Could not save the model for that chat. The default model and other chats were not changed.'
+      ));
+      return true;
+    }
+
+    session.selected = null;
+    saveModelCatalogState(user, session);
+    await sendText(
+      message.chat.id,
+      t('Модель «', 'Model “') + modelName +
+        t('» призначено чату «', '” was assigned to chat “') + selectedChat.title +
+        t('». Модель за замовчуванням та інші чати не змінено.', '”. The default model and other chats were not changed.')
+    );
     await editModelCatalogMessage(session, modelCatalogHomeRich(session, user));
     return true;
   }
@@ -7852,6 +7951,12 @@ async function handleModelCatalogCallback(query, user, data) {
       await editModelCatalogMessage(session, modelCatalogCardRich(details, user, false));
       return true;
     }
+    if (data === 'mc:assign-selected') {
+      await requestModelCatalogSearch(message, user, session, 'assign-selected');
+      return true;
+    }
+    // Backwards compatibility for catalog messages and pending prompts from
+    // the previous two-line "model + chat" assignment flow.
     if (data === 'mc:assign' || data === 'mc:choose') {
       await requestModelCatalogSearch(message, user, session, 'assign');
       return true;
