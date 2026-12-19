@@ -36,7 +36,7 @@ These mappings are backend-owned and are not accepted from Mini App sync input.
 
 Incoming messages and callback queries carry their topic ID into the update worker's async context. Outgoing text, rich messages, and documents inherit that ID unless an explicit topic is supplied. The durable outbox stores the outgoing options, so a retry retains the original topic. Regeneration callbacks also inherit the topic of the message containing the button.
 
-Control commands are routed into Settings. Normal AI messages are associated with the internal chat mapped to their topic. A chat created from General or a system topic is assigned a dedicated topic, and its AI response is sent there.
+Control commands are routed into Settings except `/model`, which stays in its originating topic so the bot can identify the corresponding internal chat. Normal AI messages are associated with the internal chat mapped to their topic. A chat created from General or a system topic is assigned a dedicated topic, and its AI response is sent there.
 
 ## Fallback behavior
 
@@ -52,3 +52,10 @@ npm run build:check
 ```
 
 The topic tests verify topic creation idempotency, per-chat topic isolation, persistence of the topic mapping, and outbound `message_thread_id` routing.
+
+
+## Per-chat model selection
+
+Open the model catalogue and use **Choose for chat**. Reply with exactly two lines: the model ID (or exact catalogue name) first, and the exact chat title second. The bot resolves the title to one existing internal chat and updates only that chat's \`model\` field. If the title is missing or ambiguous, no model is changed. The user's default model and all other chats remain unchanged.
+
+A manual \`/model [ID]\` sent from a mapped chat topic also changes only that topic's chat. When the command is sent outside a mapped chat topic, the existing user-level default behavior is retained.

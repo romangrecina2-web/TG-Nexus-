@@ -3703,6 +3703,7 @@ const pendingAdminInput = new Map();
       responsesPath: catalog && catalog.responsesPath,
       messagesPath: catalog && catalog.messagesPath,
       modelsPath: catalog && catalog.modelsPath,
+      pricingPath: catalog && catalog.pricingPath,
       responsesModels: catalog && catalog.responsesModels,
       responsesImages: catalog && catalog.responsesImages,
       notice: catalog && catalog.notice
@@ -3944,10 +3945,9 @@ const pendingAdminInput = new Map();
       : provider.name + uiText(user, ' уже вибрано. Перевірте або додайте ключ командою /key, а модель — командою /model.', ' is already selected. Check or add a key with /key and choose a model with /model.'));
   }
 
-  async function handleModelCommand(message, user, args) {
-    // An explicit model ID is a manual selection. Do not make it depend on
-    // the provider's optional /models catalogue: several APIs omit it or
-    // expose a catalogue that is temporarily unavailable.
+  async function handleModelCommand(message, user, args, targetChatId = '') {
+    // An explicit model ID does not depend on the provider's optional /models
+    // catalogue. A command from a mapped topic targets only that chat.
     if (args) {
       const manualModel = String(args).trim();
       if (!manualModel || manualModel.length > 256 || /\s/.test(manualModel)) {
@@ -3956,22 +3956,25 @@ const pendingAdminInput = new Map();
       }
 
       clearModelCatalogState(user, true);
-      user.model = manualModel;
-      user.modelExplicit = true;
-      const manualChat = activeChat(user);
-      if (manualChat) {
-        manualChat.model = manualModel;
-        manualChat.updatedAt = Date.now();
+      const targetChat = targetChatId
+        ? (Array.isArray(user.chats) ? user.chats.find((chat) => chat && String(chat.id) === String(targetChatId)) : null)
+        : null;
+      if (targetChatId && !targetChat) {
+        await sendText(message.chat.id, uiText(user, 'Не вдалося знайти чат цієї теми. Модель не змінено.', 'Could not find the chat for this topic. The model was not changed.'));
+        return;
       }
-      store.save();
+      const selectedChat = selectCatalogModel(user, manualModel, targetChatId);
+      const targetLabel = targetChatId && selectedChat
+        ? uiText(user, ' для чату «', ' for chat “') + selectedChat.title + '»'
+        : '';
       await sendText(message.chat.id,
-        uiText(user, 'Модель вибрано вручну: ', 'Model selected manually: ') + manualModel + '.\n' +
+        uiText(user, 'Модель вибрано вручну', 'Model selected manually') + targetLabel + ': ' + manualModel + '.\n' +
         uiText(user, 'Тепер виконайте /test, щоб перевірити доступ і сумісність.', 'Now run /test to verify access and compatibility.'));
       return;
     }
 
     await sendTelegramMessage(message.chat.id,
-      uiText(user, 'Вибір моделі тепер доступний у загальному каталозі. Відкрийте його кнопкою нижче. Для ручного вибору за ID використовуйте /model [ID моделі].', 'Model selection is now available in the shared catalogue. Open it using the button below. To select a model by ID, use /model [model ID].'),
+      uiText(user, 'Вибір моделі доступний у каталозі. Відкрийте його кнопкою нижче. Для ручного вибору за ID використовуйте /model [ID моделі].', 'Model selection is available in the catalogue. Open it using the button below. To select a model by ID, use /model [model ID].'),
       {
         reply_markup: {
           inline_keyboard: [[
@@ -6018,7 +6021,7 @@ async function handlePromoListCommand(chatId, userId) {
         '/info — список команд',
         '/provider [ID] — вибрати API-постачальника',
         '/key [ключ] — зберегти API-ключ',
-        '/model [ID] — вибрати модель вручну; без аргументу відкрити каталог',
+        '/model [ID] — вибрати модель для цієї теми або модель за замовчуванням; без аргументу відкрити каталог',
         '/test — перевірити реальний запит до API',
         '/version — версія backend',
         '/settings — налаштування ШІ',
@@ -6041,7 +6044,7 @@ async function handlePromoListCommand(chatId, userId) {
         '/info — list commands',
         '/provider [ID] — select an API provider',
         '/key [key] — save an API key',
-        '/model [ID] — select a model manually; without an argument, open the catalogue',
+        '/model [ID] — select a model for this topic or the default model; without an argument, open the catalogue',
         '/test — test a real API request',
         '/version — backend version',
         '/settings — AI settings',
@@ -6301,7 +6304,8 @@ async function handlePromoListCommand(chatId, userId) {
         return true;
       }
       if (command === 'model') {
-        await handleModelCommand(message, user, parsed.args);
+        const topicChat = findChatByTelegramThread(user, message.message_thread_id);
+        await handleModelCommand(message, user, parsed.args, topicChat ? String(topicChat.id) : '');
         return true;
       }
       if (command === 'test') {
@@ -6338,7 +6342,7 @@ async function handlePromoListCommand(chatId, userId) {
     try {
       const settingsCommands = new Set([
         'cancel', 'info', 'version', 'key', 'chat', 'add_chat', 'chat_equip', 'provider',
-        'model', 'test', 'settings', 'connectors', 'pro', 'mypro', 'promocode', 'paysupport',
+        'test', 'settings', 'connectors', 'pro', 'mypro', 'promocode', 'paysupport',
         'refund', 'promo_create', 'promo_disable', 'promo_list'
       ]);
       if (parsed && settingsCommands.has(parsed.name) && store.enabled) {
@@ -6607,7 +6611,10 @@ const MODEL_CATALOG_SEARCH_TTL = 5 * 60_000;
 const MODEL_CATALOG_REQUEST_TIMEOUT_MS = 18_000;
 const NVIDIA_FREE_ENDPOINT_CACHE_TTL_MS = 10 * 60_000;
 const NVIDIA_FREE_ENDPOINT_REQUEST_TIMEOUT_MS = 8_000;
+const NARAROUTER_PRICING_CACHE_TTL_MS = 5 * 60_000;
+const NARAROUTER_PRICING_REQUEST_TIMEOUT_MS = 7_000;
 let nvidiaFreeEndpointCache = null;
+let naraRouterPricingCache = null;
 
 function nvidiaFreeEndpointCatalogUrl() {
   const query = {
@@ -6641,6 +6648,29 @@ async function fetchNvidiaFreeEndpointMetadata() {
   }
 }
 
+async function fetchNaraRouterPricingMetadata(profile) {
+  const now=Date.now();
+  if(naraRouterPricingCache&&naraRouterPricingCache.expiresAt>now)return{available:true,records:naraRouterPricingCache.records.map(x=>({...x})),stale:false,updatedAt:naraRouterPricingCache.updatedAt};
+  try{
+    const base=new URL(profile&&profile.url),url=new URL(String(profile&&profile.pricingPath||'/api/pricing'),base.origin);
+    if(url.origin!==base.origin||url.protocol!=='https:')throw Error('Nara pricing URL outside provider origin');
+    const response=await fetchImpl(url.toString(),{method:'GET',headers:{accept:'application/json'},signal:AbortSignal.timeout(NARAROUTER_PRICING_REQUEST_TIMEOUT_MS)});
+    if(!response||!response.ok)throw Error('Nara pricing HTTP '+(response&&response.status||502));
+    const payload=await response.json();if(!payload||!Array.isArray(payload.data))throw Error('Unsupported Nara pricing response');
+    const records=payload.data.filter(x=>x&&typeof x==='object'&&typeof x.alias==='string'&&x.alias.trim()).slice(0,5000).map(x=>({...x}));
+    naraRouterPricingCache={records,updatedAt:Date.now(),expiresAt:Date.now()+NARAROUTER_PRICING_CACHE_TTL_MS};
+    return{available:true,records:records.map(x=>({...x})),stale:false,updatedAt:naraRouterPricingCache.updatedAt};
+  }catch{
+    if(naraRouterPricingCache)return{available:true,records:naraRouterPricingCache.records.map(x=>({...x})),stale:true,updatedAt:naraRouterPricingCache.updatedAt};
+    return{available:false,records:[],stale:false,updatedAt:null};
+  }
+}
+function applyModelCatalogMetadata(session,result={}) {
+  if(!session||typeof session!=='object')return;
+  session.freeMetadataAvailable=result.freeMetadataAvailable===true;session.freeMetadataStale=result.freeMetadataStale===true;session.freeMetadataUpdatedAt=result.freeMetadataUpdatedAt||null;
+  session.naraPricingAvailable=result.naraPricingAvailable===true;session.naraPricingStale=result.naraPricingStale===true;session.naraPricingUpdatedAt=result.naraPricingUpdatedAt||null;
+}
+
 const modelCatalogSessions = new Map();
 const pendingModelCatalogSearches = new Map();
 
@@ -6652,6 +6682,7 @@ function looksLikeApiKey(value) {
   const candidate = String(value || '').trim();
   if (!candidate || candidate.length > 2_048 || /\s/.test(candidate)) return false;
   return [
+    /^sk-nry-[a-z0-9_-]{16,}$/i,
     /^sk-(?:or-v1-|ant-api\d+-|proj-)?[a-z0-9_-]{12,}$/i,
     /^gsk_[a-z0-9_-]{16,}$/i,
     /^AIza[a-z0-9_-]{20,}$/i,
@@ -6664,6 +6695,7 @@ function looksLikeApiKey(value) {
 
 function identifyApiKeyProviderId(value) {
   const candidate = String(value || '').trim();
+  if (/^sk-nry-/i.test(candidate)) return 'nararouter';
   if (/^sk-or-v1-/i.test(candidate)) return 'openrouter';
   if (/^(?:AQ\.|AIza)/i.test(candidate)) return 'gemini';
   if (/^sk-ant-api\d+-/i.test(candidate)) return 'anthropic';
@@ -6790,6 +6822,9 @@ async function restoreModelCatalogSession(user, message, userId = user.id, optio
   let freeMetadataAvailable = false;
   let freeMetadataStale = false;
   let freeMetadataUpdatedAt = null;
+  let naraPricingAvailable = false;
+  let naraPricingStale = false;
+  let naraPricingUpdatedAt = null;
   const skipFetch = options && options.skipFetch === true;
   if (!manualOnly && !skipFetch) {
     const result = await fetchModelCatalogForUser(user, String(saved.query || '').slice(0, 100), filters.sort);
@@ -6797,6 +6832,9 @@ async function restoreModelCatalogSession(user, message, userId = user.id, optio
     freeMetadataAvailable = result.freeMetadataAvailable === true;
     freeMetadataStale = result.freeMetadataStale === true;
     freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
+    naraPricingAvailable = result.naraPricingAvailable === true;
+    naraPricingStale = result.naraPricingStale === true;
+    naraPricingUpdatedAt = result.naraPricingUpdatedAt || null;
   }
   const session = {
     providerId: profile.id,
@@ -6808,6 +6846,9 @@ async function restoreModelCatalogSession(user, message, userId = user.id, optio
     freeMetadataAvailable,
     freeMetadataStale,
     freeMetadataUpdatedAt,
+    naraPricingAvailable,
+    naraPricingStale,
+    naraPricingUpdatedAt,
     query: String(saved.query || '').slice(0, 100),
     page: Math.max(0, Math.min(999, Math.round(Number(saved.page) || 0))),
     filters,
@@ -6829,7 +6870,7 @@ async function restoreModelCatalogSession(user, message, userId = user.id, optio
 
 function prepareModelCatalogView(session) {
   const source = Array.isArray(session.models) ? session.models : [];
-  if (session.providerId === 'nvidia' && session.freeMetadataAvailable !== true) session.filters.free = false;
+  if ((session.providerId === 'nvidia' && session.freeMetadataAvailable !== true) || (session.providerId === 'nararouter' && session.naraPricingAvailable !== true)) session.filters.free = false;
   const filtered = MODEL_CATALOG.filterModels(source, {
     query: session.query,
     free: session.filters.free,
@@ -6909,9 +6950,13 @@ function modelCatalogHomeRich(session, user) {
       modelCatalogButton(t('Усі результати', 'All results') + ' (' + models.length + ')', 'mc:all'),
       modelCatalogButton(t('Очистити пошук', 'Clear search'), 'mc:clear-search')
     ]));
+    blocks.push(modelCatalogBlocksButtons([
+      modelCatalogButton(t('Вибрати для чату', 'Choose for chat'), 'mc:assign', 'primary')
+    ]));
   } else {
     blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton(t('Усі моделі', 'All models') + ' (' + models.length + ')', 'mc:all')
+      modelCatalogButton(t('Усі моделі', 'All models') + ' (' + models.length + ')', 'mc:all'),
+      modelCatalogButton(t('Вибрати для чату', 'Choose for chat'), 'mc:assign', 'primary')
     ]));
   }
   if (session.providerId === 'nvidia') {
@@ -6927,6 +6972,10 @@ function modelCatalogHomeRich(session, user) {
         'Could not retrieve Free Endpoint labels from NVIDIA NGC. Models are listed, but the filter is temporarily unavailable.'
       )));
     }
+  }
+  if(session.providerId==='nararouter'){
+    if(session.naraPricingAvailable){const count=session.models.filter(x=>x&&x.isFree===true).length;blocks.push(modelCatalogBlocksParagraph(t('Бесплатные модели: '+count+' · каталог NaraRouter'+(session.naraPricingStale?' · кеш':''),'Free models: '+count+' · NaraRouter catalog'+(session.naraPricingStale?' · cached':''))));}
+    else blocks.push(modelCatalogBlocksParagraph(t('Публичные цены NaraRouter недоступны. Доступные по ключу модели остаются видны, фильтр бесплатных отключён.','NaraRouter public pricing is unavailable. Key-authorized models remain visible; Free filter is disabled.')));
   }
   if (session.filters.free || session.filters.minContext ||
       session.filters.image || session.filters.file || session.filters.audio ||
@@ -6988,26 +7037,11 @@ function modelCatalogFiltersRich(session, user) {
       'You can enable multiple filters at once. Unknown capabilities are not treated as confirmed.'
     ))
   ];
-  if (session.providerId === 'nvidia' && session.freeMetadataAvailable !== true) {
-    blocks.push(modelCatalogBlocksParagraph(t(
-      'Не вдалося отримати позначки Free Endpoint із NVIDIA NGC. Повторіть відкриття каталогу пізніше.',
-      'Could not retrieve Free Endpoint labels from NVIDIA NGC. Reopen the catalogue later to retry.'
-    )));
-    blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton(tick(f.image) + t('Зображення', 'Images'), 'mc:toggle:image', f.image ? 'success' : undefined)
-    ]));
-  } else {
-    blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton(tick(f.free) + t('Безкоштовні', 'Free'), 'mc:toggle:free', f.free ? 'success' : undefined),
-      modelCatalogButton(tick(f.image) + t('Зображення', 'Images'), 'mc:toggle:image', f.image ? 'success' : undefined)
-    ]));
-    if (session.providerId === 'nvidia' && session.freeMetadataStale) {
-      blocks.push(modelCatalogBlocksParagraph(t(
-        'NVIDIA NGC временно недоступен: используются последние сохранённые данные.',
-        'NVIDIA NGC is temporarily unavailable; using the last cached catalogue.'
-      )));
-    }
-  }
+  const noFreeMeta=(session.providerId==='nvidia'&&session.freeMetadataAvailable!==true)||(session.providerId==='nararouter'&&session.naraPricingAvailable!==true);
+  if(noFreeMeta){const note=session.providerId==='nvidia'?t('Не удалось получить NVIDIA Free Endpoint метки.','Could not load NVIDIA Free Endpoint labels.'):t('Не удалось получить публичные цены NaraRouter; фильтр бесплатных временно недоступен.','Could not load NaraRouter pricing; Free filter is unavailable.');blocks.push(modelCatalogBlocksParagraph(note));blocks.push(modelCatalogBlocksButtons([modelCatalogButton(tick(f.image)+t('Зображення','Images'),'mc:toggle:image',f.image?'success':undefined)]));}
+  else blocks.push(modelCatalogBlocksButtons([modelCatalogButton(tick(f.free)+t('Безкоштовні','Free'),'mc:toggle:free',f.free?'success':undefined),modelCatalogButton(tick(f.image)+t('Зображення','Images'),'mc:toggle:image',f.image?'success':undefined)]));
+  if(session.providerId==='nvidia'&&session.freeMetadataStale)blocks.push(modelCatalogBlocksParagraph(t('NVIDIA cached data is being used.','NVIDIA cached data is being used.')));
+  if(session.providerId==='nararouter'&&session.naraPricingStale)blocks.push(modelCatalogBlocksParagraph(t('NaraRouter cached pricing data is being used.','NaraRouter cached pricing data is being used.')));
   const remainingFilterBlocks = [
     modelCatalogBlocksButtons([
       modelCatalogButton(tick(f.file) + t('Файли', 'Files'), 'mc:toggle:file', f.file ? 'success' : undefined),
@@ -7049,11 +7083,11 @@ function modelCatalogFiltersRich(session, user) {
 function modelCatalogCardRich(model, user, selected = false, note = '') {
   const t = (uk, en) => uiText(user, uk, en);
   const tags = MODEL_CATALOG.getTags(model);
-  const input = MODEL_CATALOG.formatPricePerMillion(model.promptPrice);
-  const output = MODEL_CATALOG.formatPricePerMillion(model.completionPrice);
-  const priceText = model.promptPrice !== null && model.completionPrice !== null
-    ? input + ' ' + t('вхід', 'input') + ' · ' + output + ' ' + t('вихід', 'output')
-    : t('Немає даних', 'No data');
+  const isNara=model.providerId==='nararouter';
+  const input=isNara?MODEL_CATALOG.formatNaraPricePerMillion(model.inputCreditPer1k):MODEL_CATALOG.formatPricePerMillion(model.promptPrice);
+  const output=isNara?MODEL_CATALOG.formatNaraPricePerMillion(model.outputCreditPer1k):MODEL_CATALOG.formatPricePerMillion(model.completionPrice);
+  const hasPrice=isNara?model.inputCreditPer1k!==null&&model.outputCreditPer1k!==null:model.promptPrice!==null&&model.completionPrice!==null;
+  const priceText=hasPrice?input+' '+t('вхід','input')+' · '+output+' '+t('вихід','output'):t('Немає даних','No data');
   const modalities = model.inputModalities.length
     ? model.inputModalities.map((item) => ({
       text: ({ text: t('Текст', 'Text'), image: t('Зображення', 'Images'), audio: t('Аудіо', 'Audio'), file: t('Файли', 'Files'), video: t('Відео', 'Video') })[item] || item
@@ -7088,12 +7122,12 @@ function modelCatalogCardRich(model, user, selected = false, note = '') {
   if (note) blocks.push(modelCatalogBlocksParagraph(note));
   if (selected) {
     blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton('✓ ' + t('Модель вибрано', 'Model selected'), 'mc:choose', 'success'),
+      modelCatalogButton('✓ ' + t('Модель призначено', 'Model assigned'), 'mc:home', 'success'),
       modelCatalogButton('← ' + t('Повернутися до каталогу', 'Back to catalogue'), 'mc:home')
     ]));
   } else {
     blocks.push(modelCatalogBlocksButtons([
-      modelCatalogButton(t('Вибрати модель', 'Select model'), 'mc:choose', 'success'),
+      modelCatalogButton(t('Вибрати для чату', 'Choose for chat'), 'mc:assign', 'success'),
       modelCatalogButton('← ' + t('Назад до моделей', 'Back to models'), 'mc:all')
     ]));
   }
@@ -7114,43 +7148,36 @@ async function fetchModelCatalogForUser(user, query = '', sort = 'popular') {
     speed: 'throughput-high-to-low'
   })[sort] || 'most-popular';
   const options = profile.id === 'openrouter' ? { query, sort: openRouterSort } : {};
-  const request = PROVIDER_ADAPTERS.modelsRequest(profile, user.apiKey, false, options);
-  const nvidiaMetadataPromise = profile.id === 'nvidia' ? fetchNvidiaFreeEndpointMetadata() : Promise.resolve(null);
-  const [response, nvidiaMetadata] = await Promise.all([
-    fetchImpl(request.url, {
-      method: 'GET', headers: request.headers,
-      signal: AbortSignal.timeout(MODEL_CATALOG_REQUEST_TIMEOUT_MS)
-    }),
-    nvidiaMetadataPromise
-  ]);
+  const request=PROVIDER_ADAPTERS.modelsRequest(profile,user.apiKey,false,options);
+  const nvidiaMetadataPromise=profile.id==='nvidia'?fetchNvidiaFreeEndpointMetadata():Promise.resolve(null);
+  const naraPricingPromise=profile.id==='nararouter'?fetchNaraRouterPricingMetadata(profile):Promise.resolve(null);
+  const [response,nvidiaMetadata,naraPricingMetadata]=await Promise.all([fetchImpl(request.url,{method:'GET',headers:request.headers,signal:AbortSignal.timeout(MODEL_CATALOG_REQUEST_TIMEOUT_MS)}),nvidiaMetadataPromise,naraPricingPromise]);
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(providerErrorSummary(response.status, extractProviderErrorMessage(payload)));
     error.status = Number(response.status) || 502;
     throw error;
   }
-  const records = PROVIDER_ADAPTERS.extractModelRecords(profile, payload);
-  const models = records.slice(0, 5_000)
-    .map((raw) => MODEL_CATALOG.normalizeModel(raw, profile.id))
-    .filter(Boolean);
+  const records=PROVIDER_ADAPTERS.extractModelRecords(profile,payload);
+  const authorized=records.slice(0,5000);
+  const enriched=profile.id==='nararouter'&&naraPricingMetadata&&naraPricingMetadata.available?MODEL_CATALOG.mergeNaraRouterPricing(authorized,naraPricingMetadata.records):authorized;
+  const models=enriched.map(raw=>MODEL_CATALOG.normalizeModel(raw,profile.id)).filter(Boolean);
   if (profile.id === 'nvidia' && nvidiaMetadata && nvidiaMetadata.available) {
     for (const model of models) model.isFree = nvidiaMetadata.ids.has(model.id.toLowerCase());
   }
-  const freeMetadata = profile.id === 'nvidia' && nvidiaMetadata ? {
-    freeMetadataAvailable: nvidiaMetadata.available === true,
-    freeMetadataStale: nvidiaMetadata.stale === true,
-    freeMetadataUpdatedAt: nvidiaMetadata.updatedAt || null
-  } : {};
+  const freeMetadata=profile.id==='nvidia'&&nvidiaMetadata?{freeMetadataAvailable:nvidiaMetadata.available===true,freeMetadataStale:nvidiaMetadata.stale===true,freeMetadataUpdatedAt:nvidiaMetadata.updatedAt||null}:{};
+  const naraPricingState=profile.id==='nararouter'&&naraPricingMetadata?{naraPricingAvailable:naraPricingMetadata.available===true,naraPricingStale:naraPricingMetadata.stale===true,naraPricingUpdatedAt:naraPricingMetadata.updatedAt||null}:{};
   if (query && profile.id !== 'openrouter') {
     const needle = query.toLocaleLowerCase();
     return {
       profile,
       models: models.filter((model) =>
         (model.id + ' ' + model.name + ' ' + model.description).toLocaleLowerCase().includes(needle)),
-      ...freeMetadata
+      ...freeMetadata,
+      ...naraPricingState
     };
   }
-  return { profile, models, ...freeMetadata };
+  return { profile, models, ...freeMetadata, ...naraPricingState };
 }
 
 async function fetchModelDetailsForUser(user, selectedModel, fallbackRecord) {
@@ -7198,6 +7225,9 @@ function newModelCatalogSession(user, chatId, messageId, models, query = '', met
     freeMetadataAvailable: metadata.freeMetadataAvailable === true,
     freeMetadataStale: metadata.freeMetadataStale === true,
     freeMetadataUpdatedAt: metadata.freeMetadataUpdatedAt || null,
+    naraPricingAvailable: metadata.naraPricingAvailable === true,
+    naraPricingStale: metadata.naraPricingStale === true,
+    naraPricingUpdatedAt: metadata.naraPricingUpdatedAt || null,
     query: String(query || '').slice(0, 100),
     page: 0,
     filters: {
@@ -7303,18 +7333,23 @@ async function requestModelCatalogSearch(message, user, session, mode = 'search'
   saveModelCatalogState(user, session);
   const selectedProviderLabel = currentProviderName(user) + ' (' + settingsApiEndpointLabel(user) + ')';
   const promptText = promptOverride || (
-    mode === 'manual'
-      ? t('Надішліть ID моделі одним повідомленням. Для скасування використайте /cancel.', 'Send the model ID in one message. Use /cancel to cancel.')
-      : mode === 'key'
-        ? t('Надішліть API-ключ для вибраного постачальника: ', 'Send the API key for the selected provider: ') + selectedProviderLabel +
-          t('. Перед надсиланням перевірте, що ключ виданий саме цим сервісом. Після отримання повідомлення з ключем буде видалено. Для скасування використайте /cancel.',
-            '. Make sure the key was issued by this provider. The message containing the key will be deleted after it is received. Use /cancel to cancel.')
-        : t('Надішліть назву або ID моделі для пошуку. Для скасування використайте /cancel.', 'Send a model name or ID to search. Use /cancel to cancel.')
+    mode === 'assign'
+      ? t(
+        'Введіть ID або точну назву моделі на першому рядку, а точну назву чату — на наступному рядку. Надішліть саме два рядки.\nПриклад:\ntest/model-b\nРобочий чат\nДля скасування використайте /cancel.',
+        'Enter the model ID or exact model name on the first line, and the exact chat name on the next line. Send two separate lines.\nExample:\ntest/model-b\nWork chat\nUse /cancel to cancel.'
+      )
+      : mode === 'manual'
+        ? t('Надішліть ID моделі одним повідомленням. Для скасування використайте /cancel.', 'Send the model ID in one message. Use /cancel to cancel.')
+        : mode === 'key'
+          ? t('Надішліть API-ключ для вибраного постачальника: ', 'Send the API key for the selected provider: ') + selectedProviderLabel +
+            t('. Перед надсиланням перевірте, що ключ виданий саме цим сервісом. Після отримання повідомлення з ключем буде видалено. Для скасування використайте /cancel.',
+              '. Make sure the key was issued by this provider. The message containing the key will be deleted after it is received. Use /cancel to cancel.')
+          : t('Надішліть назву або ID моделі для пошуку. Для скасування використайте /cancel.', 'Send a model name or ID to search. Use /cancel to cancel.')
   );
   const prompt = await sendTelegramMessage(message.chat.id, promptText, {
     reply_markup: {
       force_reply: true,
-      input_field_placeholder: mode === 'key' ? 'API-ключ' : mode === 'manual' ? t('ID моделі', 'Model ID') : t('Назва або ID моделі', 'Model name or ID')
+      input_field_placeholder: mode === 'assign' ? t('Модель на 1-му рядку, чат на 2-му', 'Model on line 1, chat on line 2') : mode === 'key' ? 'API-ключ' : mode === 'manual' ? t('ID моделі', 'Model ID') : t('Назва або ID моделі', 'Model name or ID')
     }
   });
   const pending = {
@@ -7341,13 +7376,21 @@ async function requestModelCatalogSearch(message, user, session, mode = 'search'
   trimModelCatalogSessions();
 }
 
-function selectCatalogModel(user, modelId) {
+function selectCatalogModel(user, modelId, targetChatId = '') {
+  const scopedChatId = String(targetChatId || '').trim();
+  const chat = scopedChatId
+    ? (Array.isArray(user.chats) ? user.chats.find((item) => item && String(item.id) === scopedChatId) : null)
+    : activeChat(user);
+  if (scopedChatId && !chat) throw new Error('The requested chat was not found.');
+
   const previousModel = user.model;
   const previousExplicit = user.modelExplicit;
-  const chat = activeChat(user);
   const previousChatModel = chat && chat.model;
-  user.model = modelId;
-  user.modelExplicit = true;
+  const previousChatUpdatedAt = chat && chat.updatedAt;
+  if (!scopedChatId) {
+    user.model = modelId;
+    user.modelExplicit = true;
+  }
   if (chat) {
     chat.model = modelId;
     chat.updatedAt = Date.now();
@@ -7355,11 +7398,17 @@ function selectCatalogModel(user, modelId) {
   try {
     store.save();
   } catch (error) {
-    user.model = previousModel;
-    user.modelExplicit = previousExplicit;
-    if (chat) chat.model = previousChatModel;
+    if (!scopedChatId) {
+      user.model = previousModel;
+      user.modelExplicit = previousExplicit;
+    }
+    if (chat) {
+      chat.model = previousChatModel;
+      chat.updatedAt = previousChatUpdatedAt;
+    }
     throw error;
   }
+  return chat;
 }
 
 async function handlePendingModelCatalogReply(message, user, text) {
@@ -7499,15 +7548,102 @@ async function handlePendingModelCatalogReply(message, user, text) {
     }
 
     session.models = result.models;
-    session.freeMetadataAvailable = result.freeMetadataAvailable === true;
-    session.freeMetadataStale = result.freeMetadataStale === true;
-    session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
+    applyModelCatalogMetadata(session, result);
     session.query = '';
     session.page = 0;
     session.selected = null;
     session.manualOnly = false;
     prepareModelCatalogView(session);
     saveModelCatalogState(user, session);
+    await editModelCatalogMessage(session, modelCatalogHomeRich(session, user));
+    return true;
+  }
+
+  if (pending.mode === 'assign') {
+    const input = String(text || '').trim();
+    const separator = input.indexOf('|');
+    const lines = input.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    let modelInput = '';
+    let chatName = '';
+
+    if (separator > 0 && separator < input.length - 1) {
+      modelInput = input.slice(0, separator).trim();
+      chatName = input.slice(separator + 1).trim();
+    } else if (lines.length === 2) {
+      [modelInput, chatName] = lines;
+    }
+
+    const retryAssignment = async (reason) => {
+      if (reason) await sendText(message.chat.id, reason);
+      await requestModelCatalogSearch(message, user, session, 'assign');
+      return true;
+    };
+    if (!modelInput || !chatName || input.length > 600 ||
+        modelInput.length > 256 || chatName.length > 100) {
+      return await retryAssignment(t(
+        'Невірний формат. Введіть ID моделі на першому рядку, а назву чату — на другому.',
+        'Invalid format. Enter the model ID on the first line and the chat name on the second.'
+      ));
+    }
+
+    const normalizeName = (value) => String(value || '').normalize('NFKC').trim().toLocaleLowerCase();
+    const matchingChats = (Array.isArray(user.chats) ? user.chats : [])
+      .filter((chat) => chat && normalizeName(chat.title) === normalizeName(chatName));
+    if (matchingChats.length !== 1) {
+      const explanation = matchingChats.length > 1
+        ? t('Знайдено кілька чатів із такою назвою. Вкажіть унікальну назву.', 'Several chats have that name. Enter a unique title.')
+        : t('Чат із такою назвою не знайдено. Перевірте назву командою /chat.', 'No chat with that title was found. Check the title with /chat.');
+      return await retryAssignment(explanation + '\n' + chatListText(user));
+    }
+
+    const records = Array.isArray(session.models) ? session.models : [];
+    const normalizedModelInput = normalizeName(modelInput);
+    const idMatches = records.filter((model) =>
+      model && typeof model.id === 'string' && normalizeName(model.id) === normalizedModelInput);
+    const nameMatches = records.filter((model) =>
+      model && typeof model.name === 'string' && normalizeName(model.name) === normalizedModelInput);
+
+    let modelId = '';
+    let displayModelName = modelInput;
+    if (idMatches.length === 1) {
+      modelId = idMatches[0].id;
+      displayModelName = idMatches[0].name || idMatches[0].id;
+    } else if (idMatches.length > 1 || nameMatches.length > 1) {
+      return await retryAssignment(t(
+        'Модель має неоднозначну назву. Введіть точний ID моделі з каталогу.',
+        'The model name is ambiguous. Enter its exact ID from the catalogue.'
+      ));
+    } else if (nameMatches.length === 1) {
+      modelId = nameMatches[0].id;
+      displayModelName = nameMatches[0].name || nameMatches[0].id;
+    } else if (!looksLikeApiKey(modelInput) && !/\s/.test(modelInput)) {
+      modelId = modelInput;
+    }
+
+    if (!modelId) {
+      return await retryAssignment(t(
+        'Не вдалося визначити модель. Введіть її точний ID або назву з каталогу.',
+        'Could not identify the model. Enter its exact ID or a name from the catalogue.'
+      ));
+    }
+
+    let selectedChat;
+    try {
+      selectedChat = selectCatalogModel(user, modelId, String(matchingChats[0].id));
+    } catch {
+      await sendText(message.chat.id, t(
+        'Не вдалося зберегти модель для вказаного чату. Модель за замовчуванням та інші чати не змінено.',
+        'Could not save the model for that chat. The default model and other chats were not changed.'
+      ));
+      return true;
+    }
+
+    session.selected = null;
+    saveModelCatalogState(user, session);
+    await sendText(message.chat.id,
+      t('Модель «', 'Model “') + displayModelName +
+      t('» призначено чату «', '” was assigned to chat “') + selectedChat.title +
+      t('». Модель за замовчуванням та інші чати не змінено.', '”. The default model and other chats were not changed.'));
     await editModelCatalogMessage(session, modelCatalogHomeRich(session, user));
     return true;
   }
@@ -7557,9 +7693,7 @@ async function handlePendingModelCatalogReply(message, user, text) {
   try {
     const result = await fetchModelCatalogForUser(user, query, session.filters.sort);
     session.models = result.models;
-    session.freeMetadataAvailable = result.freeMetadataAvailable === true;
-    session.freeMetadataStale = result.freeMetadataStale === true;
-    session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
+    applyModelCatalogMetadata(session, result);
     session.query = query;
     session.page = 0;
     session.selected = null;
@@ -7619,9 +7753,7 @@ async function handleModelCatalogCallback(query, user, data) {
         session.query = '';
         const result = await fetchModelCatalogForUser(user, '', session.filters.sort);
         session.models = result.models;
-        session.freeMetadataAvailable = result.freeMetadataAvailable === true;
-        session.freeMetadataStale = result.freeMetadataStale === true;
-        session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
+        applyModelCatalogMetadata(session, result);
       }
       session.page = 0;
       saveModelCatalogState(user, session);
@@ -7677,9 +7809,7 @@ async function handleModelCatalogCallback(query, user, data) {
         ]));
         const result = await fetchModelCatalogForUser(user, session.query, session.filters.sort);
         session.models = result.models;
-        session.freeMetadataAvailable = result.freeMetadataAvailable === true;
-        session.freeMetadataStale = result.freeMetadataStale === true;
-        session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
+        applyModelCatalogMetadata(session, result);
       }
       prepareModelCatalogView(session);
       saveModelCatalogState(user, session);
@@ -7694,9 +7824,7 @@ async function handleModelCatalogCallback(query, user, data) {
       session.page = 0;
       const result = await fetchModelCatalogForUser(user, session.query, 'popular');
       session.models = result.models;
-      session.freeMetadataAvailable = result.freeMetadataAvailable === true;
-      session.freeMetadataStale = result.freeMetadataStale === true;
-      session.freeMetadataUpdatedAt = result.freeMetadataUpdatedAt || null;
+      applyModelCatalogMetadata(session, result);
       prepareModelCatalogView(session);
       saveModelCatalogState(user, session);
       await editModelCatalogMessage(session, modelCatalogFiltersRich(session, user));
@@ -7724,15 +7852,8 @@ async function handleModelCatalogCallback(query, user, data) {
       await editModelCatalogMessage(session, modelCatalogCardRich(details, user, false));
       return true;
     }
-    if (data === 'mc:choose') {
-      if (!session.selected || !session.selected.id) {
-        await safeAnswerCallback(query.id, 'Сначала откройте карточку модели.');
-        return true;
-      }
-      selectCatalogModel(user, session.selected.id);
-      saveModelCatalogState(user, session);
-      await editModelCatalogMessage(session, modelCatalogCardRich(session.selected, user, true,
-        'Модель установлена для текущего чата.'));
+    if (data === 'mc:assign' || data === 'mc:choose') {
+      await requestModelCatalogSearch(message, user, session, 'assign');
       return true;
     }
     await safeAnswerCallback(query.id, 'Эта кнопка устарела. Откройте каталог заново.');
