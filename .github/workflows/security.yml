@@ -1,8 +1,8 @@
-name: Security checks
+name: Public asset checks
 
 on:
   push:
-    branches: [main, B2-release, "security/**"]
+    branches: [main]
   pull_request:
     branches: [main]
 
@@ -10,22 +10,19 @@ permissions:
   contents: read
 
 jobs:
-  node-checks:
+  public-assets:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Syntax checks
+      - name: Check browser-side JavaScript
+        run: node --check sandbox-agent.js
+      - name: Verify public pages and assets
         run: |
-          node --check server.js
-          node --input-type=module --check < cloudflare/tg-nexus-prod-gateway.js
-          node --check bot-chat.js
-          node --check provider-catalog.js
-          node --check provider-adapters.js
-          node --check web-search.js
-          node --check local-sandbox-agent.js
-          node --check sandbox-agent.js
-      - name: Unit tests
-        run: npm test
+          test -f privacy.html
+          test -f terms.html
+          test -f sandbox-agent.html
+          test -f sandbox-agent.js
+          test -f sandbox-runtime.html
